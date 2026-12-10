@@ -98,7 +98,7 @@ MC286_FORCE_INLINE ExecutionUnit::Sample ExecutionUnit::readSource(unsigned sele
             return {*current.regs[0x35],current.regKnownMasks[0x35]};
         case 0x3C: {
             // Read register indexed by COUNT_TMP (decrement happens once per microstep).
-            const unsigned index=readSource(0x2D).require(0xFFFF);
+            const unsigned index = reg(0x2D);
 
             if (index>0x1A){ unsupported("indexed source outside known register image"); }
 
