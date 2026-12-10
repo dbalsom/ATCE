@@ -1,125 +1,89 @@
-# XTCE-Blue
+# ATCE
 
-XTCE-Blue is a cycle-accurate IBM PC emulator with microcode-based, cycle-exact emulation of the Intel 8088 and NEC V20 CPUs.
+ATCE (AT Cycle-Exact) is an IBM AT emulator with a microcode-based 80286 CPU core.
 
-It started as a fork of [reenigne's XTCE 8088 CPU emulation core](https://github.com/reenigne/reenigne/tree/master/8088/xtce)
-providing video emulation, an SDL3 interface and an ImGui-based debugger. Several bugs within XTCE were also fixed.
+The SDL3 frontend includes CGA video, keyboard, floppy, PC speaker, and an ImGui debugger. 
 
-It eventually incorporated [my own microcode disassembly]([https://github.com/dbalsom/x86_microcode](https://github.com/dbalsom/x86_microcode/tree/main/v20)) of the NEC V20 and V30 microcode and research into bus timings.
+This is a work in progress. The motherboard currently uses a single interrupt controller, XT DMA, and XT keyboard hardware. A20 is enabled.
 
-XTCE-Blue integrates several device implementations ported from [MartyPC](https://github.com/dbalsom/martypc), including its precise, overscan-aware CGA emulation.
+## Build
 
-XTCE-Blue is the only other PC emulator besides MartyPC that can run the final 'lake' effect in the demo [Area 5150](https://www.pouet.net/prod.php?which=91938).
-
-![8088mph_01](/images/8088mph_01.png)
-![area5150_01](/images/lake_effect_01.png)
-
-## V20/V30 support
-
-XTCE-Blue now has microcode-based V20 and V30 emulation, the results of the [successful decoding of the NEC V20 microcode](https://martypc.blogspot.com/2026/09/decoding-nec-v20-microcode.html).
-
-8080 emulation mode is supported and has been validated with `8080EXER.COM` against a real V20 CPU.
-
-## Goals
- - Create a clean, well-commented C++ reference emulator for cycle-accurate emulation of the IBM PC/XT.
- - Demonstrate a modern debugging GUI with ImGui for a PC emulator
- - Run 8088 MPH and Area 5150!
-
-## Non-Goals
-
- - Be a long-term project
-   - I don't intend to give up development of my flagship emulator, [MartyPC](https://github.com/dbalsom/martypc). 
-     MartyPC has over three years of blood sweat and tears poured into it, and I will continue to improve it into the future.
-   - Once XTCE-Blue has proven accurate enough to run the ultimate gauntlet of Area 5150, development on it will likely stop. 
-     - You are encouraged to submit PRs to improve the emulator's accuracy, but issues lacking a PR will unlikely be addressed.
-     - You are strongly encouraged to fork the entire project to make the emulator of your dreams!
-
-## Debugger Features
-
- - CPU status display with registers, flags, prefetch queue contents, microcode state and more
-   - Stepping by CPU cycle or by instruction boundaries (a bit glitchy still).
-   - Single code execution breakpoint (CS:IP)
- - Memory viewer
- - VRAM viewer
- - Stack display
- - Instruction disassembly display
- - Video card status display
- - 
-## Hardware Implementation Status
-
-Currently, XTCE-Blue has emulation of the following devices:
-
- - Microcode-based Intel 8088/8086 CPU
- - Microcode-based NEC V20/V30 CPU
- - Intel 8253 Programmable Interrupt Timer
- - Intel 8259 Programmable Interrupt Controller
- - Intel 8255 Programmable Peripheral Interface
- - Intel 8237 Programmable DMA Controller
- - IBM Color Graphics Adapter
- - IBM Floppy Disk Controller (NEC u765) 
- - IBM Model F Keyboard
-
-What it is currently lacking:
-
- - Serial Port(s)
- - Parallel Ports(s)
- - Game Port
-
-## CPU core selection
-
-The default CPU core is **generated-8088**. The **generated** core compiles Intel microcode
-into a C++ word switch. The hope was that this would be significantly faster than microcode interpretation; 
-unfortunately it isn't. It's still slightly faster though due to ALU call specialization.
-
-The original **interpreted** core from XTCE remains available with `--cpu-core interpreted`:
-
-You can select the core at runtime via:
-
-```
-xtce-blue --cpu-core interpreted --cpu-model 8088 
-xtce-blue --cpu-core interpreted --cpu-model 8086
-xtce-blue --cpu-core generated --cpu-model 8088
-xtce-blue --cpu-core generated --cpu-model 8086
-xtce-blue --cpu-core generated --cpu-model v20
-xtce-blue --cpu-core generated --cpu-model v30
-```
-
-## Single-step tests
-
-XTCE-Blue passes my [8088](https://github.com/SingleStepTests/8088), 
-[8086]([8088](https://github.com/SingleStepTests/8086) and [V20](https://github.com/SingleStepTests/v20)
-SingleStepTest CPU test suites, 100%, for every cycle trace, including all undefined flags.
-
-You can run a SST suite with `run-tests --test-path <file-or-directory> --test-max 0`.
-For every CPU core, `--test-mode architecture` checks registers, all FLAGS bits,
-final RAM, and the ordered memory and I/O accesses. `--test-mode cycles` also
-checks clock timing and bus/queue signals.
-
-For the Intel 8086 v2 corpus, select either 8086 core and point the runner at
-`v2` or `v2_undefined`.
+Use a C++20 compiler with `std::format` support and CMake. Initialize the dependencies and build the application and regression tests from the repository root.
 
 ```sh
-xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2 --test-mode cycles --test-max 0
-xtce-blue --cpu-model 8086 run-tests --test-path /path/to/8086/v2_undefined --test-mode cycles --test-max 0
+git submodule update --init SDL SDL_image SDL_mixer imgui
+git -C SDL_image submodule update --init external/zlib
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXTCE_BUILD_TESTS=ON
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
 ```
 
-## Floppy Image mounting
+## Run
 
-Use `--floppy0` to mount a raw floppy image in drive A: before booting:
+Launch `build/Release/atce` (`atce.exe` on Windows). 
 
+The [default configuration](atce.default.toml) uses the [Award 3.03GS BIOS](https://minuszerodegrees.net/bios/bios.htm). Place them in `roms/`. 
+
+U27 supplies even bytes and U47 supplies odd bytes. The 286 fetches `EA 5B E0 00 F0` at physical address `FFFFF0h` and jumps to `F000:E05B` in the low BIOS mapping.
+
+
+```sh
+atce --config atce.example.toml --benchmark
+atce --floppy0 disk.img
+atce --bios firmware.bin
 ```
-xtce-blue --cpu-core generated --cpu-model v20 --floppy0 "path/to/Disk01.img"
+
+`--benchmark` runs the motherboard headless up to the BIOS bootstrap interrupt (`INT 19h`). `--floppy0` mounts a raw image in drive A with write protection. `--bios` accepts a 16-byte to 64 KiB ROM with its reset entry 16 bytes from the end.
+
+## Machine configuration
+
+Copy [atce.example.toml](atce.example.toml) to `atce.toml` in your working directory, or select a file explicitly.
+
+```sh
+atce --config machines/at.toml
+atce --config machines/at.toml --benchmark
 ```
 
-## Known issues
+Both the GUI and benchmark use the same settings. Without `--config`, ATCE searches for `atce.toml` in the working directory and then in the SDL application directory. It repeats that search for `atce.default.toml` if no user configuration exists. The example selects built-in GLaBIOS for the XT peripherals. Paths inside TOML are relative to the configuration file. The `--bios` and `--floppy0` switches override their respective file paths for one run and resolve relative to the working directory.
 
- - Some glitches in Area 5150
- - Microsoft Flight Simulator 1.0 fails to load
+| Setting | Meaning |
+| --- | --- |
+| `bios.path` | System BIOS image, 16 bytes through 64 KiB.|
+| `bios.even`, `bios.odd` | Two equal-length chip dumps at an even base. Each chip is mapped to its own bus lane at both BIOS addresses. |
+| `bios.address` | Physical base of the system BIOS. Defaults to 1 MiB minus the image size, with mirroring at the end of the address space for the RESET vector.
+| `[[rom]]` | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. Each chip starts at the first address of its parity at or above the base, then advances by two. Overlap is checked independently for each lane. |
+| `storage.floppy0` | Optional raw floppy image for drive A, mounted write-protected. |
+| `storage.nvram` | Backing filename reserved for the future CMOS device. |
+| `storage.primary_vhd`, `storage.secondary_vhd` | Image filenames reserved for the future hard-disk controller. |
 
-# Special Thanks To:
+The NVRAM and VHD files can be named before they exist.
 
- - reenigne for creating XTCE, and decoding the 8088/8086 microcode
- - Ken Shirriff for his invaluable analysis of the 8088/8086 silicon
- - dreNorteR for his extensive assistance decoding the V20/V30 microcode
- - Omar Cornut for the excellent Dear ImGui library
- - Blargg for the Blip_Buffer waveform synthesis library
+## 80286 SingleStepTests
+
+Point the runner at a real-mode MOO test file, or the suite's `v1_real_mode` directory. It reads raw and gzip-compressed files. 
+
+Architecture mode checks masked registers, RAM, and the ordered memory and I/O data accesses. 
+
+Cycle mode also checks the captured T-states, transfer addresses, bus status, byte enables, and active data lanes through the terminating HALT. 
+
+See [80286 SingleStepTests](https://github.com/SingleStepTests/80286)
+
+```sh
+atce run-tests --test-path /path/to/80286/v1_real_mode/F6.7.MOO.gz
+atce run-tests --test-path /path/to/80286/v1_real_mode --opcode-start 90 --opcode-end 90 --test-mode cycles --test-max 100
+```
+
+`--test-max` limits the maximum cases per file. The runner uses the suite's revocation list when it is present alongside the capture directory.
+
+## 80c286 Microcode Disassembly
+
+Despite having a working microcode-based emulator, the 80286 microcode has not been fully decoded. Consider contributing to the effort to fully understand the 80286's various microcode fields.
+[80286 Microcode Disassembly](https://github.com/dbalsom/x86_microcode/tree/main/80286)
+
+## Special Thanks
+
+  - [InfoSecDJ](https://infosecdj.net/) for decapping, delayering and imaging the Harris 80c286 allowing for microcode extraction.
+  - dreNorteR for help [decoding the 80286 microcode](https://forum.vcfed.org/index.php?threads/the-80286-microcode.1259452/).
+  - Omar Cornut for [Dear ImGui](https://github.com/ocornut/imgui).
+  - Blargg for [Blip_Buffer](https://github.com/blarggs-audio-libraries/Blip_Buffer).
+
