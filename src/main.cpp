@@ -915,13 +915,12 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             ImGui::Separator();
             ImGui::Text("Version: %s", APP_VERSION);
             ImGui::Text("Authors:");
-            ImGui::BulletText("Andrew Jenner (reenigne) - original XTCE 8088 CPU core");
-            ImGui::BulletText("Daniel Balsom (gloriouscow) - mc286 CPU core, motherboard and SDL3 frontend");
+            ImGui::BulletText("Daniel Balsom (gloriouscow)");
 
             ImGui::NewLine();
-            ImGui::Text("XTCE-Blue contributors");
-            ImGui::BulletText("InfoSecDJ - for die photography enabling V20 microcode extraction");
-            ImGui::BulletText("dreNorteR - for assisting greatly with V20 microcode disassembly");
+            ImGui::Text("Contributors");
+            ImGui::BulletText("InfoSecDJ - for die photography enabling 80c286 microcode extraction");
+            ImGui::BulletText("dreNorteR - for assisting greatly with 80c286 microcode disassembly");
 
             ImGui::NewLine();
             ImGui::TextWrapped(
