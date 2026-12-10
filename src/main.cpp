@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 Daniel Balsom
+// Copyright (C) 2026-2027 Daniel Balsom
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -36,7 +36,7 @@
 
 #include "CLI11.hpp"
 #include "benchmark.h"
-#include "xtce_blue.h"
+#include "atce.h"
 
 #include "gui/CpuStatusWindow.h"
 #include "gui/CycleLogWindow.h"
@@ -72,9 +72,11 @@ struct Config
 {
     bool benchmark{false};
     bool off_rails{false};
-    std::string cpu_core{cpuExecutionName(CpuSelection{}.execution)};
-    std::string cpu_model{cpuModelName(CpuSelection{}.model)};
+    std::string config_file;
+    std::string cpu_core{"mc286"};
+    std::string cpu_model{"286"};
     std::string floppy0{};
+    std::string bios{};
     std::string test_path{};
     size_t test_max{0};
     std::string test_mode{"auto"};
@@ -86,15 +88,13 @@ struct Config
 // Main application context. Holds SDL objects, Machine instance, and UI state.
 struct AppContext
 {
-    Config config{};
-
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     SDL_AudioDeviceID audio_device = 0;
     MIX_Mixer* mixer = nullptr;
     SDL_AudioStream* pc_speaker_stream = nullptr;
     SDL_AppResult app_quit = SDL_APP_CONTINUE;
-    Machine* machine = nullptr;
+    std::unique_ptr<Machine> machine;
     DebuggerManager dbg_manager;
     bool running{true};
 
@@ -415,14 +415,15 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     // Run CLI11 to parse command-line arguments
     CLI::App cli_app{std::format("{} v{}", APP_NAME, APP_VERSION)};
     argv = cli_app.ensure_utf8(argv);
-    cli_app.add_option("--cpu-core", cfg.cpu_core, "CPU execution: interpreted or generated");
-    cli_app.add_option("--cpu-model", cfg.cpu_model, "CPU model: 8088, 8086, v20 or v30 (NEC requires generated)");
+    cli_app.add_option("--cpu-core", cfg.cpu_core, "CPU core: mc286");
+    cli_app.add_option("--cpu-model", cfg.cpu_model, "CPU model: 286");
     auto* off_rails_option = cli_app.add_flag(
         "--off-rails", cfg.off_rails,
         "Enable the off-rails heuristic: stop after 20 consecutive 00 or FF opcodes (disabled by default)");
+    auto* config_option = cli_app.add_option("--config", cfg.config_file, "Read machine settings from a TOML file");
+    auto* bios_option = cli_app.add_option("--bios", cfg.bios, "Load a BIOS ROM image (16 to 65536 bytes)");
     auto* floppy0_option =
-        cli_app.add_option("--floppy0", cfg.floppy0, "Mount a raw floppy image in drive A: (write-protected)")
-            ->check(CLI::ExistingFile);
+        cli_app.add_option("--floppy0", cfg.floppy0, "Mount a raw floppy image in drive A: (write-protected)");
     auto* benchmark_option =
         cli_app.add_flag("--benchmark", cfg.benchmark,
                          "Run headless and unthrottled until BIOS bootstrap (INT 19h), then print performance stats");
@@ -431,12 +432,14 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     auto* run_test = cli_app.add_subcommand("run-tests", "Run SingleStepTests");
     run_test->excludes(benchmark_option);
     run_test->excludes(floppy0_option);
+    run_test->excludes(bios_option);
+    run_test->excludes(config_option);
     run_test->excludes(off_rails_option);
-    run_test->add_option("--test-path", cfg.test_path, "Path to location of SingleStepTests")->required(false);
-    run_test->add_option("--test-max", cfg.test_max, "Maximum number of tests to run (0 = no limit)");
+    run_test->add_option("--test-path", cfg.test_path, "Path to 80286 real-mode SingleStepTests")->required();
+    run_test->add_option("--test-max", cfg.test_max, "Maximum tests per file (0 = no limit)");
     run_test
         ->add_option("--test-mode", cfg.test_mode,
-                     "Validation: auto (Intel cycles, NEC architecture), architecture or cycles")
+                     "Validation: architecture (default) or cycles")
         ->check(CLI::IsMember({"auto", "architecture", "cycles"}));
     run_test
         ->add_option(
@@ -451,37 +454,16 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         cli_app.parse(argc, argv);
     }
     catch (const CLI::ParseError& e) {
-        cli_app.exit(e);
-        return SDL_APP_FAILURE;
+        return cli_app.exit(e) == 0 ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
 
     CpuSelection cpu_selection;
     try {
         cpu_selection = parseCpuSelection(cfg.cpu_core, cfg.cpu_model);
-        validateMachineCpu(cpu_selection);
     }
     catch (const std::exception& error) {
         std::cerr << "CPU selection: " << error.what() << '\n';
         return SDL_APP_FAILURE;
-    }
-
-    std::vector<uint8_t> floppy0_data;
-    if (!cfg.floppy0.empty()) {
-        const std::filesystem::path image_path(std::u8string(cfg.floppy0.begin(), cfg.floppy0.end()));
-        std::ifstream image(image_path, std::ios::binary);
-        if (!image) {
-            std::cerr << "Cannot open floppy image: " << cfg.floppy0 << '\n';
-            return SDL_APP_FAILURE;
-        }
-        floppy0_data.assign(std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>());
-        if (image.bad() || floppy0_data.empty()) {
-            std::cerr << "Cannot read floppy image or image is empty: " << cfg.floppy0 << '\n';
-            return SDL_APP_FAILURE;
-        }
-    }
-
-    if (cfg.benchmark) {
-        return runBenchmark(cpu_selection, floppy0_data, cfg.off_rails);
     }
 
     // If subcommand was invoked, run tests and exit
@@ -529,13 +511,35 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     }
 
 
+    std::unique_ptr<Machine> startup_machine;
+    try {
+        const auto* base_path = SDL_GetBasePath();
+        auto settings = loadMachineConfig(pathFromUtf8(cfg.config_file),
+                                          pathFromUtf8(base_path ? base_path : ""));
+        if (!cfg.bios.empty()) {
+            settings.bios = std::filesystem::absolute(pathFromUtf8(cfg.bios));
+            settings.bios_even.clear();
+            settings.bios_odd.clear();
+        }
+        if (!cfg.floppy0.empty()) { settings.floppy0 = std::filesystem::absolute(pathFromUtf8(cfg.floppy0)); }
+        if (settings.bios.empty() && settings.bios_even.empty()) {
+            throw std::runtime_error("An external AT BIOS is required. Use --bios FILE or configure bios.even and bios.odd.");
+        }
+        startup_machine = std::make_unique<Machine>(cpu_selection, std::move(settings));
+        startup_machine->setOffRailsDetection(cfg.off_rails);
+    } catch (const std::exception& error) {
+        std::cerr << "Machine configuration: " << error.what() << '\n';
+        return SDL_APP_FAILURE;
+    }
+    if (cfg.benchmark) { return runBenchmark(*startup_machine); }
+
     // Initialize SDL with the services we need specified in flags. We want to use Video and Audio.
     if (not SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
         return SDL_Fail();
     }
 
     // Create our main window. We want it to be resizable and high-DPI aware.
-    SDL_Window* window = SDL_CreateWindow("XTCE-Blue", windowStartWidth, windowStartHeight,
+    SDL_Window* window = SDL_CreateWindow("ATCE", windowStartWidth, windowStartHeight,
                                           SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 
     if (not window) {
@@ -566,13 +570,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
 
-    // Get the directory our executable ran from - we can use this base path for loading resources, etc.
-    const auto basePathPtr = SDL_GetBasePath();
-    if (not basePathPtr) {
-        return SDL_Fail();
-    }
-    const std::filesystem::path basePath = basePathPtr;
-
     // Initialize audio
     SDL_AudioDeviceID audio_device = 0;
     MIX_Mixer* mixer = nullptr;
@@ -583,12 +580,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         return SDL_Fail();
     }
 
-    // Create a Machine - this represents our emulator core.
-    auto machine = new Machine(cpu_selection);
-    machine->setOffRailsDetection(cfg.off_rails);
-    if (!floppy0_data.empty()) {
-        machine->getBus()->fdc()->loadDisk(0, floppy0_data, true);
-    }
+    auto* machine = startup_machine.get();
 
     // Set up our emulator application context.
     auto* ctx = new AppContext();
@@ -597,12 +589,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ctx->audio_device = audio_device;
     ctx->mixer = mixer;
     ctx->pc_speaker_stream = stream;
-    ctx->machine = machine;
-    if (!floppy0_data.empty()) {
-        const auto filename =
-            std::filesystem::path(std::u8string(cfg.floppy0.begin(), cfg.floppy0.end())).filename().u8string();
-        ctx->floppy0_filename.assign(filename.begin(), filename.end());
-    }
+    ctx->machine = std::move(startup_machine);
+    const auto filename = machine->configuration().floppy0.filename().u8string();
+    ctx->floppy0_filename.assign(filename.begin(), filename.end());
 
     // Initialize Blip_Buffer
     ctx->blip_buf.sample_rate(AUDIO_SAMPLE_RATE);
@@ -763,9 +752,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
     // Advance emulation and see if frames were emitted
     const auto virtual_frames_before = app->machine->getBus()->cga()->getDebugState().frame_count;
-    app->machine->beginCycleLogFrame();
     app->advanceEmulation(now, delta);
-    app->machine->endCycleLogFrame();
     if (const auto virtual_frames_after = app->machine->getBus()->cga()->getDebugState().frame_count;
         virtual_frames_after >= virtual_frames_before) {
         app->virtual_frame_count += virtual_frames_after - virtual_frames_before;
@@ -784,7 +771,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->resetUtilization();
 
         char title[128];
-        snprintf(title, sizeof(title), "XTCE-Blue — %.1f FPS | CPU %.2f MHz | CGA %.1f Hz | %d%%", app->fps,
+        snprintf(title, sizeof(title), "ATCE — %.1f FPS | CPU %.2f MHz | CGA %.1f Hz | %d%%", app->fps,
                  app->effective_mhz, app->virtual_refresh_hz, utilization);
         SDL_SetWindowTitle(app->window, title);
     }
@@ -903,27 +890,14 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
             // Dump submenu for quick binary dumps of emulator state
             if (ImGui::BeginMenu("Dump")) {
-                if (ImGui::MenuItem("Dump memory")) {
+                if (ImGui::MenuItem("Dump conventional RAM")) {
                     if (app->machine) {
-                        uint8_t* ram = app->machine->ram();
-                        if (const size_t size = app->machine->ramSize(); !ram || size == 0) {
-                            SDL_Log("Dump memory: RAM pointer null or size is 0");
-                        }
-                        else {
-                            if (std::ofstream out("memdump.bin", std::ios::binary); !out) {
-                                SDL_Log("Dump memory: Failed to open memdump.bin for writing: %s", SDL_GetError());
-                            }
-                            else {
-                                out.write(reinterpret_cast<const char*>(ram), static_cast<std::streamsize>(size));
-                                if (!out) {
-                                    SDL_Log("Dump memory: Failed to write RAM to file");
-                                }
-                                else {
-                                    out.flush();
-                                    SDL_Log("Dump memory: Wrote %zu bytes to memdump.bin", size);
-                                }
-                            }
-                        }
+                        const auto ram = app->machine->getBus()->memory().conventionalRamImage();
+                        std::ofstream out("memdump.bin", std::ios::binary);
+                        out.write(reinterpret_cast<const char*>(ram.data()), static_cast<std::streamsize>(ram.size()));
+                        out.close();
+                        if (out) { SDL_Log("Dump memory: Wrote %zu bytes to memdump.bin", ram.size()); }
+                        else { SDL_Log("Dump memory: Could not write memdump.bin"); }
                     }
                 }
                 ImGui::EndMenu();
@@ -935,23 +909,23 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     }
 
     if (app->show_about) {
-        if (ImGui::Begin("About XTCE-Blue", &app->show_about,
+        if (ImGui::Begin("About ATCE", &app->show_about,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::Text("XTCE-Blue");
+            ImGui::Text("ATCE");
             ImGui::Separator();
             ImGui::Text("Version: %s", APP_VERSION);
             ImGui::Text("Authors:");
             ImGui::BulletText("Andrew Jenner (reenigne) - original XTCE 8088 CPU core");
-            ImGui::BulletText("Daniel Balsom (gloriouscow) - V20/V30 CPU core, SDL3 frontend, everything else");
+            ImGui::BulletText("Daniel Balsom (gloriouscow) - mc286 CPU core, motherboard and SDL3 frontend");
 
             ImGui::NewLine();
-            ImGui::Text("Special Thanks To:");
+            ImGui::Text("XTCE-Blue contributors");
             ImGui::BulletText("InfoSecDJ - for die photography enabling V20 microcode extraction");
             ImGui::BulletText("dreNorteR - for assisting greatly with V20 microcode disassembly");
 
             ImGui::NewLine();
             ImGui::TextWrapped(
-                "XTCE-Blue is a cycle-accurate, microcode-based IBM XT emulator written in C++ using SDL3 and ImGui.");
+                "ATCE runs a microcoded Harris 80C286 with XT peripherals written in C++ using SDL3 and ImGui.");
             ImGui::Separator();
             ImGui::Text("CPU: %s", app->machine->getCpuName().c_str());
 

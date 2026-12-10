@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
 #include <algorithm>
@@ -6,7 +8,7 @@
 
 #include "Crtc.h"
 #include "font.h"
-#include "src/xtce_blue.h"
+#include "src/atce.h"
 
 #define VRAM_SIZE 0x4000
 #define CGA_APERTURE_MASK 0x3FFF

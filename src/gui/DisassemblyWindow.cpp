@@ -1,4 +1,7 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #include "DisassemblyWindow.h"
+#include "../core/Disassembler.h"
 #include <imgui/imgui.h>
 #include <cmath>
 
@@ -19,9 +22,8 @@ void DisassemblyWindow::show(bool* open) {
     }
 
     const uint16_t cs = s_regs[1];
-    //const uint16_t ip = _machine->getRealIP();
     const uint32_t ip = _machine->getInstructionPointer();
-    uint32_t phys_addr = ((static_cast<uint32_t>(cs) << 4) + static_cast<uint32_t>(ip)) & 0xFFFFF;
+    const auto cs_base = _machine->segmentBase(1);
     Disassembler disasm;
     disasm.reset();
 
@@ -33,19 +35,16 @@ void DisassemblyWindow::show(bool* open) {
     uint16_t cur_ip = ip;
     for (int line = 0; line < max_lines; ++line) {
         bool first = true;
-        const uint32_t startAddr = phys_addr;
+        const uint32_t startAddr = (cs_base + cur_ip) & 0xffffff;
         const uint16_t start_ip = cur_ip;
         std::string out = "";
-        for (int b_count = 0; b_count < 16; ++b_count) {
-            const uint8_t byte = _machine->peekPhysical(phys_addr);
+        for (size_t b_count = 0; b_count < Disassembler::MAX_INSTRUCTION_BYTES; ++b_count) {
+            const uint8_t byte = _machine->peekPhysical((cs_base + cur_ip) & 0xffffff);
             const auto have_inst = disasm.disassemble(byte, first, out);
             first = false;
-            phys_addr++;
-            phys_addr &= 0xFFFFF;
             cur_ip = static_cast<uint16_t>(cur_ip + 1);
             if (have_inst) {
-                if (startAddr >= 0xF0000) {
-                    // ROM base address heuristic
+                if (_machine->getBus()->isRom(startAddr)) {
                     ImGui::Text("%04X:%04X (ROM)  %s", cs, start_ip, out.c_str());
                 }
                 else {
@@ -56,17 +55,9 @@ void DisassemblyWindow::show(bool* open) {
         }
         if (out.empty()) {
             std::string bytes_remaining;
-            for (uint32_t addr_iter = startAddr; addr_iter != phys_addr; addr_iter = ((addr_iter + 1) & 0xFFFFF)) {
-                const uint8_t b = _machine->peekPhysical(addr_iter);
-                char buf[8];
-                snprintf(buf, sizeof(buf), "%02X", b);
-                if (!bytes_remaining.empty()) {
-                    bytes_remaining += " ";
-                }
-                bytes_remaining += buf;
-                if (addr_iter == ((phys_addr - 1) & 0xFFFFF)) {
-                    break;
-                }
+            for (uint16_t pos = start_ip; pos != cur_ip; ++pos) {
+                const auto byte = _machine->peekPhysical((cs_base + pos) & 0xffffff);
+                bytes_remaining += std::format("{:02X} ", byte);
             }
             ImGui::Text("%04X:%04X  %s", cs, start_ip, bytes_remaining.c_str());
             break;

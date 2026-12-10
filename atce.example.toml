@@ -1,0 +1,35 @@
+# Copy to atce.toml or select this file with --config. Relative paths start
+# in this file's directory. Uncomment the settings you want to use.
+
+[bios]
+# Supply your own AT system BIOS. For a linear image:
+path = 'roms/system.bin'
+# address = 0x0F0000
+# The default address is 1 MiB minus the image length. The same bytes always
+# appear at the top of the 24-bit address space for the 286 reset fetch.
+
+# For a split BIOS, use both of these in place of path. Each file supplies
+# one byte of every 16-bit word. These filenames are the Award 5170 pair.
+# even = 'roms/BIOS_5170_20OCT87_U27_AWARD_3.03GS_27256.BIN'
+# odd  = 'roms/BIOS_5170_20OCT87_U47_AWARD_3.03GS_27256.BIN'
+
+# Add one [[rom]] entry for each additional read-only physical mapping.
+# [[rom]]
+# path = 'roms/option.bin'
+# address = 0x0C8000
+
+# For native AT ROM sockets, a chip supplies every other physical byte.
+# Either socket may be populated independently.
+# [[rom]]
+# address = 0x0C8000
+# even = 'roms/option-low.bin'
+# odd  = 'roms/option-high.bin'
+
+[storage]
+# Optional raw floppy image in drive A, mounted write-protected.
+# floppy0 = 'disks/boot.img'
+
+# Paths reserved for the future CMOS and hard-disk devices.
+# nvram = 'state/at.nvram'
+# primary_vhd = 'disks/system.vhd'
+# secondary_vhd = 'disks/data.vhd'

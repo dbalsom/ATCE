@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #include "DebuggerManager.h"
 #include <algorithm>
 #include <ranges>

@@ -9,7 +9,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIGURATION>")
 set(CMAKE_INSTALL_PREFIX "${CMAKE_BINARY_DIR}" CACHE INTERNAL "")
 
 # Declare the project
-project(xtce-blue)
+project(atce)
 
 if (APPLE OR EMSCRIPTEN)
     set(BUILD_SHARED_LIBS OFF CACHE INTERNAL "")    # Disable shared builds on platforms where it does not make sense to use them
@@ -27,6 +27,21 @@ set(EXECUTABLE_NAME ${PROJECT_NAME})
 
 add_executable(${EXECUTABLE_NAME})
 
+# Keep paths in the shipped configuration relative to its own directory.
+foreach(asset IN ITEMS atce.default.toml atce.example.toml)
+    if(APPLE)
+        get_filename_component(asset_dir "${asset}" DIRECTORY)
+        target_sources(${EXECUTABLE_NAME} PRIVATE "${asset}")
+        set_source_files_properties("${asset}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/${asset_dir}")
+    elseif(CMAKE_CONFIGURATION_TYPES)
+        foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
+            configure_file("${asset}" "${CMAKE_BINARY_DIR}/${config}/${asset}" COPYONLY)
+        endforeach()
+    else()
+        configure_file("${asset}" "${CMAKE_BINARY_DIR}/${CMAKE_BUILD_TYPE}/${asset}" COPYONLY)
+    endif()
+endforeach()
+
 target_include_directories(${EXECUTABLE_NAME}
     PRIVATE
         ${CMAKE_SOURCE_DIR}/src/moo
@@ -39,19 +54,21 @@ target_sources(${EXECUTABLE_NAME}
         src/main.cpp
         src/benchmark.cpp
         src/benchmark.h
-        src/xtce_blue.h
+        src/atce.h
         src/third_party/blip_buffer/Blip_Buffer.cpp
 )
 
 option(XTCE_DEBUG_SYMBOLS "Include application debug symbols in optimized builds" OFF)
+option(XTCE_BUILD_TESTS "Build CPU and device regression tests" OFF)
+if(XTCE_BUILD_TESTS)
+    enable_testing()
+endif()
 add_subdirectory(src/core)
 add_subdirectory(src/frontend)
 add_subdirectory(src/gui)
 target_link_libraries(${EXECUTABLE_NAME} PRIVATE xtce_core)
 
-option(XTCE_BUILD_TESTS "Build the standalone CPU and device regression tests" OFF)
 if(XTCE_BUILD_TESTS)
-    enable_testing()
     add_subdirectory(tests)
 endif()
 
@@ -163,10 +180,24 @@ set_target_properties(${EXECUTABLE_NAME} PROPERTIES
     # in Xcode, create a Scheme in the schemes dropdown for the app.
     XCODE_GENERATE_SCHEME TRUE
     # Identification for Xcode
-    XCODE_ATTRIBUTE_BUNDLE_IDENTIFIER "com.ravbug.sdl3-sample"
-	XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.ravbug.sdl3-sample"
+    XCODE_ATTRIBUTE_BUNDLE_IDENTIFIER "com.dbalsom.atce"
+	XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.dbalsom.atce"
 	XCODE_ATTRIBUTE_CURRENTYEAR "${CURRENTYEAR}"
 )
+
+# MinGW's runtime DLLs need to be beside the Windows GUI executable when it
+# is launched from Explorer or a shell without the compiler on PATH.
+if(MINGW)
+    get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    foreach(runtime libstdc++-6.dll libwinpthread-1.dll libgcc_s_seh-1.dll libgcc_s_dw2-1.dll libgcc_s_sjlj-1.dll)
+        set(runtime_path "${compiler_bin}/${runtime}")
+        if(EXISTS "${runtime_path}")
+            add_custom_command(TARGET ${EXECUTABLE_NAME} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime_path}" "$<TARGET_FILE_DIR:${EXECUTABLE_NAME}>"
+                VERBATIM)
+        endif()
+    endforeach()
+endif()
 
 # on Visual Studio, set our app as the default project
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT "${EXECUTABLE_NAME}")

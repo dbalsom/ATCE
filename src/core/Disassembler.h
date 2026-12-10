@@ -1,10 +1,12 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
 #include <cstdint>
 #include <string>
 #include <format>
 
-// Simple 8086 disassembler.
+// Real and protected mode 80286 instruction disassembler
 class Disassembler
 {
 public:
@@ -52,7 +54,25 @@ private:
     std::string disassembleInstruction() {
         word_size_ = (opcode() & 1) != 0;
         dword_ = false;
+        modrm_offset_ = 1;
         offset_ = 1;
+        if (opcode() == 0x0f) {
+            const auto op = getByte(1);
+            modrm_offset_ = 2;
+            word_size_ = true;
+            if (op <= 1) {
+                static const char* const system[2][8] = {
+                    {"SLDT", "STR", "LLDT", "LTR", "VERR", "VERW", "???", "???"},
+                    {"SGDT", "SIDT", "LGDT", "LIDT", "SMSW", "???", "LMSW", "???"}
+                };
+                const auto name = system[op][reg()];
+                return std::string(name) + " " + ea();
+            }
+            if (op == 2 || op == 3) { return std::string(op == 2 ? "LAR " : "LSL ") + rw() + ", " + ea(); }
+            if (op == 5) { return "LOADALL"; }
+            if (op == 6) { return "CLTS"; }
+            return "???";
+        }
         if ((opcode() & 0xc4) == 0) {
             return alu(op1()) + regMemPair();
         }
@@ -100,9 +120,10 @@ private:
         if ((opcode() & 0xf8) == 0xb8) {
             return "MOV " + rwo() + ", " + iw();
         }
-        if ((opcode() & 0xfc) == 0xd0) {
+        if ((opcode() & 0xfc) == 0xd0 || (opcode() & 0xfe) == 0xc0) {
             static std::string shifts[8] =
                 {"ROL", "ROR", "RCL", "RCR", "SHL", "SHR", "SHL", "SAR"};
+            if (opcode() < 0xd0) { return shifts[reg()] + " " + ea() + ", " + ib(true); }
             return shifts[reg()] + " " + ea() + ", " +
                 ((op0() & 2) == 0 ? std::string("1") : byteRegs(1));
         }
@@ -117,7 +138,7 @@ private:
         if ((opcode() & 0xf6) == 0xe6) {
             return "OUT " + port() + ", " + accum();
         }
-        if ((opcode() & 0xe0) == 0x60) {
+        if ((opcode() & 0xf0) == 0x70) {
             static std::string conds[16] = {
                 "O", "NO", "B", "AE", "E", "NE", "BE", "A",
                 "S", "NS", "P", "NP", "L", "GE", "LE", "G"};
@@ -132,6 +153,25 @@ private:
                 return "AAA";
             case 0x3f:
                 return "AAS";
+            case 0x60: return "PUSHA";
+            case 0x61: return "POPA";
+            case 0x62:
+                word_size_ = true;
+                dword_ = true;
+                return "BOUND " + rw() + ", " + ea();
+            case 0x63:
+                word_size_ = true;
+                return "ARPL " + ea() + ", " + rw();
+            case 0x68: return "PUSH " + iw();
+            case 0x6a: return "PUSH " + sb();
+            case 0x69:
+            case 0x6b:
+                word_size_ = true;
+                return "IMUL " + rw() + ", " + ea() + ", " + (opcode() == 0x69 ? iw(true) : sb(true));
+            case 0x6c: return "INSB";
+            case 0x6d: return "INSW";
+            case 0x6e: return "OUTSB";
+            case 0x6f: return "OUTSW";
             case 0x84:
             case 0x85:
                 return "TEST " + regMemPair();
@@ -190,10 +230,8 @@ private:
             case 0xae:
             case 0xaf:
                 return "SCAS" + size();
-            case 0xc0:
             case 0xc2:
                 return "RET " + iw();
-            case 0xc1:
             case 0xc3:
                 return "RET";
             case 0xc4:
@@ -206,10 +244,10 @@ private:
             case 0xc6:
             case 0xc7:
                 return "MOV " + ea() + ", " + imm(true);
-            case 0xc8:
+            case 0xc8: return "ENTER " + iw() + ", " + hex(getByte(3), 2);
             case 0xca:
                 return "RETF " + iw();
-            case 0xc9:
+            case 0xc9: return "LEAVE";
             case 0xcb:
                 return "RETF";
             case 0xcc:
@@ -359,11 +397,11 @@ private:
                 break;
             case 1:
                 s = disp() + sb();
-                offset_ = 3;
+                offset_ = modrm_offset_ + 2;
                 break;
             case 2:
                 s = disp() + "+" + iw();
-                offset_ = 4;
+                offset_ = modrm_offset_ + 3;
                 break;
             default: // 3
                 return !word_size_ ? byteRegs(rm()) : wordRegs(rm());
@@ -383,7 +421,7 @@ private:
             "BX+SI", "BX+DI", "BP+SI", "BP+DI", "SI", "DI", "BP", "BX"};
         if (mod() == 0 && rm() == 6) {
             std::string s = iw();
-            offset_ = 4;
+            offset_ = modrm_offset_ + 3;
             return s;
         }
         return d[rm()];
@@ -400,8 +438,8 @@ private:
     int op1() { return (opcode() >> 3) & 7; }
 
     uint8_t modRM() {
-        offset_ = 2;
-        return getByte(1);
+        offset_ = modrm_offset_ + 1;
+        return getByte(modrm_offset_);
     }
 
     int mod() { return modRM() >> 6; }
@@ -431,7 +469,7 @@ private:
         if ((byte & 0x80) == 0) {
             return "+" + hex(byte, 2, false);
         }
-        return "-" + hex(-byte, 2, false);
+        return "-" + hex(256 - byte, 2, false);
     }
 
     std::string accum() const { return !word_size_ ? "AL" : "AX"; }
@@ -463,6 +501,7 @@ private:
     int byte_count_{};
     bool word_size_{};
     bool dword_{};
+    int modrm_offset_{};
     int offset_{};
     int last_offset_{};
 };

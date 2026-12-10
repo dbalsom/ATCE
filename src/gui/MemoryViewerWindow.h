@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
 #include "DebuggerWindow.h"
@@ -8,7 +10,7 @@ class Machine;
 
 class MemoryViewerWindow : public DebuggerWindow {
 public:
-    // Construct to view conventional RAM via Machine (vram=false)
+    // Construct to view physical memory via Machine (vram=false)
     explicit MemoryViewerWindow(Machine* machine, bool vram = false) : _machine(machine), _vramMode(vram) {}
     ~MemoryViewerWindow() override = default;
 

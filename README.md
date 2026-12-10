@@ -22,7 +22,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 Launch `build/Release/atce` (`atce.exe` on Windows). 
 
-The [default configuration](atce.default.toml) uses the [Award 3.03GS BIOS](https://minuszerodegrees.net/bios/bios.htm). Place them in `roms/`. 
+The [default configuration](atce.default.toml) uses the [Award 3.03GS BIOS](https://minuszerodegrees.net/bios/bios.htm). Supply both chip dumps locally in `roms/` beside the configuration file, or set `bios.even` and `bios.odd` to their local paths. Release packages omit the Award firmware. 
 
 U27 supplies even bytes and U47 supplies odd bytes. The 286 fetches `EA 5B E0 00 F0` at physical address `FFFFF0h` and jumps to `F000:E05B` in the low BIOS mapping.
 
@@ -44,7 +44,7 @@ atce --config machines/at.toml
 atce --config machines/at.toml --benchmark
 ```
 
-Both the GUI and benchmark use the same settings. Without `--config`, ATCE searches for `atce.toml` in the working directory and then in the SDL application directory. It repeats that search for `atce.default.toml` if no user configuration exists. The example selects built-in GLaBIOS for the XT peripherals. Paths inside TOML are relative to the configuration file. The `--bios` and `--floppy0` switches override their respective file paths for one run and resolve relative to the working directory.
+Both the GUI and benchmark use the same settings. Without `--config`, ATCE searches for `atce.toml` in the working directory and then in the SDL application directory. It repeats that search for `atce.default.toml` if no user configuration exists. The example loads a user-supplied AT BIOS from `roms/system.bin`. Paths inside TOML are relative to the configuration file. The `--bios` and `--floppy0` switches override their respective file paths for one run and resolve relative to the working directory.
 
 | Setting | Meaning |
 | --- | --- |

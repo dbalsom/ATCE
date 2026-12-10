@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #ifndef XTCE_BLUE_COMPOSITE_H
 #define XTCE_BLUE_COMPOSITE_H
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #include "StackViewerWindow.h"
 #include "../core/Machine.h"
 #include <cmath>
@@ -28,13 +30,13 @@ void StackViewerWindow::show(bool *open) {
         return;
     }
 
-    // Compute linear address from SS:SP (20-bit addressing)
+    // Compute linear address from the cached SS base and SP (24-bit addressing)
     const uint16_t ss = regs[reg_to_idx(Register::SS)];
     const uint16_t sp = regs[reg_to_idx(Register::SP)];
-    const uint32_t base = (static_cast<uint32_t>(ss) << 4) & 0xFFFFF;
-    const uint32_t linear_sp = (base + static_cast<uint32_t>(sp)) & 0xFFFFF; // 20-bit address for SP
+    const uint32_t base = _machine->segmentBase(2);
+    const uint32_t linear_sp = (base + static_cast<uint32_t>(sp)) & 0xFFFFFF;
 
-    ImGui::Text("SS: %04X SP: %04X [%05X]", static_cast<unsigned>(ss), static_cast<unsigned>(sp), static_cast<unsigned>(linear_sp));
+    ImGui::Text("SS: %04X SP: %04X [%06X]", static_cast<unsigned>(ss), static_cast<unsigned>(sp), static_cast<unsigned>(linear_sp));
     ImGui::Separator();
 
     // Stack segment offsets go from 0x0000 .. 0xFFFE. The stack grows downward, so addresses above SP
@@ -98,29 +100,29 @@ void StackViewerWindow::show(bool *open) {
             int64_t offset = static_cast<int64_t>(sp) + static_cast<int64_t>(offset_from_sp_words) * 2;
             if (offset < 0 || offset > static_cast<int64_t>(max_offset)) {
                 ImGui::Text(
-                    "%04X:%04X [%05X]: ----",
+                    "%04X:%04X [%06X]: ----",
                     static_cast<unsigned>(ss),
                     static_cast<unsigned>(sp),
-                    static_cast<unsigned>(offset & 0xFFFFF));
+                    static_cast<unsigned>(offset & 0xFFFF));
                 continue;
             }
-            uint32_t addr = (base + static_cast<uint32_t>(offset)) & 0xFFFFF;
+            uint32_t addr = (base + static_cast<uint32_t>(offset)) & 0xFFFFFF;
 
             uint8_t lo = _machine->peekPhysical(addr);
-            uint8_t hi = _machine->peekPhysical((addr + 1U) & 0xFFFFF);
+            uint8_t hi = _machine->peekPhysical((addr + 1U) & 0xFFFFFF);
             uint16_t val = static_cast<uint16_t>(lo | (static_cast<uint16_t>(hi) << 8));
 
             if (display_i == static_cast<int>(words_above_sp - 1)) {
                 ImGui::TextColored(
                     ImVec4(0.8f, 0.9f, 1.0f, 1.0f),
-                    "%04X:%04X [%05X]: %04X <- SP",
+                    "%04X:%04X [%06X]: %04X <- SP",
                     static_cast<unsigned>(ss),
                     static_cast<unsigned>(sp),
                     static_cast<unsigned>(addr),
                     val);
             } else {
                 ImGui::Text(
-                    "%04X:%04X [%05X]: %04X",
+                    "%04X:%04X [%06X]: %04X",
                     static_cast<unsigned>(addr),
                     val);
             }

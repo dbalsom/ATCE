@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #include "MemoryViewerWindow.h"
 #include "../core/Cga.h"
 #include "../core/Machine.h"
@@ -35,8 +37,14 @@ void MemoryViewerWindow::show(bool *open) {
         return;
     }
 
-    // Conventional RAM
-    _memEditor.DrawWindow("Memory Viewer", _machine->ram(), _machine->ramSize());
+    _memEditor.UserData = _machine->getBus();
+    _memEditor.ReadFn = [](const ImU8*, size_t address, void* user) {
+        return static_cast<Bus*>(user)->peek(static_cast<uint32_t>(address));
+    };
+    _memEditor.WriteFn = [](ImU8*, size_t address, ImU8 value, void* user) {
+        static_cast<Bus*>(user)->writeMemoryByte(static_cast<uint32_t>(address), value);
+    };
+    _memEditor.DrawWindow("Memory Viewer", nullptr, 1u << 24);
     if (! _memEditor.Open) {
         if (open) {
             *open = false;

@@ -1,11 +1,18 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
 #include <cassert>
+#include <format>
+#include <optional>
+#include <span>
+#include <stdexcept>
 #include <cstdint>
 #include <vector>
 #include "Log.h"
 #include "cpu_types.h"
 
+#include "Memory.h"
 #include "Cga.h"
 #include "Dmac.h"
 #include "Fdc.h"
@@ -13,10 +20,7 @@
 #include "Pic.h"
 #include "Pit.h"
 #include "Ppi.h"
-#include "bios.h"
 
-#define ROM_BASE_ADDRESS 0xFE000
-#define CONVENTIONAL_RAM_SIZE 0xB8000
 #define CGA_ADDRESS 0xB8000
 // The 32 KiB CPU aperture mirrors CGA's 16 KiB VRAM (address bit 14 is ignored).
 #define CGA_APERTURE_SIZE 0x8000
@@ -24,8 +28,23 @@
 class Bus
 {
 public:
-    Bus() : ram_(CONVENTIONAL_RAM_SIZE), rom_(0x2000) {
-        rom_.assign(U18, U18 + sizeof(U18));
+    // CPU-side signals for the current physical transfer. The host API carries
+    // a byte in bits 7..0; an odd byte travels on D15..8 on the motherboard.
+    struct DataBus {
+        uint32_t address = 0;
+        uint16_t data = 0;
+        bool bhe_n = true;
+        bool lowEnabled() const { return !(address & 1); }
+        bool highEnabled() const { return !bhe_n; }
+        void drive(uint16_t value) {
+            if (!lowEnabled()) { data = uint16_t((value & 0xff) << 8); }
+            else { data = highEnabled() ? value : uint16_t(value & 0xff); }
+        }
+        uint16_t value() const { return lowEnabled() ? data : uint16_t(data >> 8); }
+    };
+    const DataBus& dataBus() const { return data_bus_; }
+
+    Bus() {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
         pit_.setGate(2, true);
@@ -34,8 +53,13 @@ public:
         fdc_.attachPIC(&pic_);
     }
 
-    uint8_t* ram() { return &ram_[0]; }
-    [[nodiscard]] size_t ramSize() const { return ram_.size(); }
+    Memory& memory() { return memory_; }
+    const Memory& memory() const { return memory_; }
+    void loadBios(std::span<const uint8_t> image, std::optional<uint32_t> base = {}) {
+        memory_.loadBios(image, base);
+    }
+    void mountRom(uint32_t base, std::span<const uint8_t> image) { memory_.mountRom(base, image); }
+    [[nodiscard]] bool isRom(uint32_t address) const { return memory_.romByte(address) != nullptr; }
 
     // Device accessors
     CGA* cga() { return &cga_; }
@@ -50,30 +74,27 @@ public:
     // Read a byte from a physical address without changing bus state.
     // This allows tools (disassembler/UI) to inspect memory (RAM or ROM) directly.
     [[nodiscard]] uint8_t peek(const uint32_t address) const {
-        // Real-mode uses 20-bit physical addressing; mask to 20 bits in callers if needed.
-        if (address >= ROM_BASE_ADDRESS) {
-            uint32_t rom_index = address - ROM_BASE_ADDRESS;
-            if (rom_index < rom_.size()) {
-                return rom_[rom_index];
-            }
-            return 0xff;
-        }
+        if (const auto* byte = memory_.romByte(address)) { return *byte; }
+        if (Memory::isRam(address)) { return memory_.readRam(address); }
         if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
             return cga_.readMem(address - CGA_ADDRESS);
-        }
-        if (address >= CONVENTIONAL_RAM_SIZE) {
-            return 0xff; // open bus / video area not resident here
-        }
-        if (address < ram_.size()) {
-            return ram_[address];
         }
         return 0xff;
     }
 
-    [[nodiscard]] size_t romSize() const { return rom_.size(); }
+    // Debug writes use the same writable RAM and CGA regions as CPU writes.
+    void writeMemoryByte(uint32_t address, uint8_t data) {
+        if (isRom(address)) { return; }
+        if (Memory::isRam(address)) {
+            memory_.writeRam(address, data);
+        } else if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
+            cga_.writeMem(address - CGA_ADDRESS, data);
+        }
+    }
 
     void reset() {
-        std::ranges::fill(ram_, 0);
+        memory_.clearRam();
+        data_bus_ = {};
         dmac_.reset();
         std::ranges::fill(dma_pages_, 0);
         pic_.reset();
@@ -120,8 +141,11 @@ public:
     [[nodiscard]] bool speakerLevel() const { return counter2_output_ && speaker_mask_; }
 
     void startAccess(const uint32_t address, const BusStatus bus_status, const unsigned width = 1) {
-        assert(width == 1 || width == 2);
-        startByteAccess(address & addressMask(bus_status), bus_status);
+        if (width != 1 && (width != 2 || (address & 1))) {
+            throw std::invalid_argument("a 286 bus cycle requires a byte or an aligned word");
+        }
+        data_bus_ = {address & addressMask(bus_status), 0, width == 1 && !(address & 1)};
+        startByteAccess(data_bus_.address, bus_status);
         conversion_phase_ = ConversionPhase::Idle;
         if (width == 2 && needsDataConversion(address_, bus_status)) {
             conversion_phase_ = ConversionPhase::Data;
@@ -135,7 +159,10 @@ public:
     // The CPU drives write data before sampling READY. A converted write must
     // reach both ISA bytes before the CPU's word transfer can complete.
     void driveWriteData(uint16_t value) {
-        if (conversion_phase_ != ConversionPhase::Idle && !conversion_write_valid_) {
+        if (conversion_phase_ == ConversionPhase::Idle) {
+            data_bus_.drive(value);
+        } else if (!conversion_write_valid_) {
+            data_bus_.drive(value);
             conversion_write_data_ = value;
             conversion_write_valid_ = true;
         }
@@ -343,37 +370,36 @@ public:
         assert(width == 1 || width == 2);
         const uint32_t mask = addressMask(operation);
         address &= mask;
+        assert(address == data_bus_.address);
         if (width == 2 && needsDataConversion(address, operation)) {
             assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
-            return conversion_read_data_;
-        }
-        if (operation == BusStatus::IoRead) {
+            data_bus_.drive(conversion_read_data_);
+        } else if (operation == BusStatus::IoRead) {
             assert(width == 1 && address == address_ && operation == bus_status_);
-            return read();
+            data_bus_.drive(read());
+        } else {
+            data_bus_.data = 0;
+            if (data_bus_.lowEnabled()) { data_bus_.data = peek(address); }
+            if (data_bus_.highEnabled()) { data_bus_.data |= uint16_t(peek(address | 1u)) << 8; }
         }
-        uint16_t value = 0;
-        for (unsigned lane = 0; lane < width; ++lane) {
-            value |= uint16_t(peek((address + lane) & mask)) << (8 * lane);
-        }
-        return value;
+        return data_bus_.value();
     }
 
     void writeTransfer(uint32_t address, uint16_t value, unsigned width, BusStatus operation) {
-        assert(width == 1 || width == 2);
-        const uint32_t mask = addressMask(operation);
-        address &= mask;
+        address &= addressMask(operation);
+        assert(address == data_bus_.address);
         if (width == 2 && needsDataConversion(address, operation)) {
             assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
             assert(conversion_write_valid_ && value == conversion_write_data_);
             return;
         }
+        data_bus_.drive(value);
         if (operation == BusStatus::IoWrite) {
             assert(width == 1 && address == address_ && operation == bus_status_);
-            write(uint8_t(value));
-            return;
-        }
-        for (unsigned lane = 0; lane < width; ++lane) {
-            writeMemoryByte((address + lane) & mask, uint8_t(value >> (8 * lane)));
+            write(uint8_t(data_bus_.value()));
+        } else {
+            if (data_bus_.lowEnabled()) { writeMemoryByte(address, uint8_t(data_bus_.data)); }
+            if (data_bus_.highEnabled()) { writeMemoryByte(address | 1u, uint8_t(data_bus_.data >> 8)); }
         }
     }
 
@@ -496,18 +522,7 @@ public:
             }
         }
 
-        if (address_ < CONVENTIONAL_RAM_SIZE) {
-            return ram_[address_];
-        }
-        if (address_ >= ROM_BASE_ADDRESS) {
-            // Read from ROM.
-            return rom_[address_ - ROM_BASE_ADDRESS];
-        }
-        if (address_ >= CGA_ADDRESS && address_ < CGA_ADDRESS + CGA_APERTURE_SIZE) {
-            return cga_.readMem(address_ - CGA_ADDRESS);
-        }
-        // No match? Return open bus.
-        return 0xFF;
+        return peek(address_);
     }
 
     bool interruptPending() { return pic_.interruptPending(); }
@@ -570,22 +585,19 @@ private:
     };
 
     static uint32_t addressMask(BusStatus operation) {
-        return operation == BusStatus::IoRead || operation == BusStatus::IoWrite ? 0xffff : 0xfffff;
+        return operation == BusStatus::IoRead || operation == BusStatus::IoWrite ? 0xffff : 0xffffff;
     }
 
-    static bool isIsaMemory(uint32_t address) {
-        // The current map places CGA and expansion memory between system RAM
-        // and the motherboard BIOS. Unpopulated ISA addresses remain byte-wide.
-        return address >= CONVENTIONAL_RAM_SIZE && address < ROM_BASE_ADDRESS;
-    }
-
-    static bool needsDataConversion(uint32_t address, BusStatus operation) {
+    bool needsDataConversion(uint32_t address, BusStatus operation) const {
         if (operation == BusStatus::IoRead || operation == BusStatus::IoWrite) {
             return true;
         }
         if (operation == BusStatus::MemoryRead || operation == BusStatus::MemoryWrite ||
             operation == BusStatus::InstructionFetch) {
-            return isIsaMemory(address) || isIsaMemory((address + 1) & 0xfffff);
+            // Either native socket selects a 16-bit word on the motherboard.
+            // An empty socket can return open bus on its half of that cycle.
+            return address >= Memory::kConventionalSize && address < 0x100000 &&
+                   !memory_.isNativeRom(address) && !memory_.isNativeRom(address | 1u);
         }
         return false;
     }
@@ -594,7 +606,7 @@ private:
         address_ = address;
         bus_status_ = operation;
         cycle_ = 0;
-        cga_wait_pending_ = address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE &&
+        cga_wait_pending_ = address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE && !isRom(address) &&
             (operation == BusStatus::MemoryRead || operation == BusStatus::MemoryWrite ||
              operation == BusStatus::InstructionFetch);
         cga_ready_cycle_ = 0;
@@ -637,14 +649,6 @@ private:
         }
     }
 
-    void writeMemoryByte(uint32_t address, uint8_t data) {
-        if (address < CONVENTIONAL_RAM_SIZE) {
-            ram_[address] = data;
-        }
-        else if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
-            cga_.writeMem(address - CGA_ADDRESS, data);
-        }
-    }
 
     [[nodiscard]] bool dmaReady() const {
         if (dma_state_ == s1 || dma_state_ == s2 || dma_state_ == s3 || dma_state_ == sWait || dma_state_ == s4 ||
@@ -751,8 +755,8 @@ private:
         sDelayedT3,
     };
 
-    std::vector<uint8_t> ram_;
-    std::vector<uint8_t> rom_;
+    Memory memory_;
+    DataBus data_bus_;
     uint32_t address_;
     BusStatus bus_status_;
     int cycle_;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 Daniel Balsom
+// Copyright (C) 2026-2027 Daniel Balsom
 #ifndef XTCE_BLUE_CPU_TYPES_H
 #define XTCE_BLUE_CPU_TYPES_H
 

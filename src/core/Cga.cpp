@@ -1,7 +1,5 @@
-//
-// Created by Daniel on 11/7/2025.
-//
-
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #include "Cga.h"
 
 #include <format>

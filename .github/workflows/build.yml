@@ -1,4 +1,4 @@
-name: Build XTCE-Blue
+name: Build ATCE
 on:
   push:
     branches:
@@ -22,14 +22,16 @@ jobs:
           - name: Configure
             run: cmake -DCMAKE_SYSTEM_NAME=${{ matrix.target }} -DCMAKE_SYSTEM_VERSION="10.0" -A${{ matrix.arch }} -S . -B build
           - name: Build
-            run: cmake --build build --target xtce-blue --config Release
+            run: cmake --build build --target atce --config Release
           - name: Upload Build
             uses: actions/upload-artifact@v7
             if: ${{ matrix.target != 'WindowsStore' }}
             with: 
-                name: xtce-blue-${{ matrix.target }}-${{ matrix.arch }}
+                name: atce-${{ matrix.target }}-${{ matrix.arch }}
                 path: |
                     build/Release/*.exe
+                    build/Release/atce.example.toml
+                    build/Release/atce.default.toml
                     build/Release/*.dll
                     build/Release/*.ttf
                     build/Release/*.ogg
@@ -49,13 +51,15 @@ jobs:
           - name: Configure
             run: cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -S . -B build
           - name: Build
-            run: cmake --build build --target xtce-blue --config Release
+            run: cmake --build build --target atce --config Release
           - name: Upload Build
             uses: actions/upload-artifact@v7
             with: 
-                name: xtce-blue-Linux
+                name: atce-Linux
                 path: |
-                    build/Release/xtce-blue
+                    build/Release/atce
+                    build/Release/atce.example.toml
+                    build/Release/atce.default.toml
                     build/Release/*.so
                     build/Release/*.ttf
                     build/Release/*.ogg
@@ -80,15 +84,17 @@ jobs:
 
           - name: Check macOS app bundle
             run: |
-                plutil -lint build/release/xtce-blue.app/Contents/Info.plist
-                build/release/xtce-blue.app/Contents/MacOS/xtce-blue --benchmark
+                plutil -lint build/release/atce.app/Contents/Info.plist
+                # Execute INT 19h at the reset vector to exercise the headless startup path.
+                python3 -c "from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(bytes([0xcd, 0x19]) + bytes(14))" "$RUNNER_TEMP/reset.bin"
+                build/release/atce.app/Contents/MacOS/atce --config atce.example.toml --bios "$RUNNER_TEMP/reset.bin" --benchmark
 
           - name: Create DMG
             run: | 
                 cd build
-                hdiutil create -size 2g -srcfolder release -volname xtce_blue_macos xtce_blue_macos.dmg
+                hdiutil create -size 2g -srcfolder release -volname atce_macos atce_macos.dmg
           - name: Upload Build
             uses: actions/upload-artifact@v7
             with: 
-                name: xtce-blue-macos
+                name: atce-macos
                 path: build/*.dmg

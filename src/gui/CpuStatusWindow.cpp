@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
 #include "CpuStatusWindow.h"
 #include <imgui/imgui.h>
 #include <cmath>
@@ -109,29 +111,15 @@ void CpuStatusWindow::show(bool* open) {
 
             ImGui::Separator();
             ImGui::Columns(4, nullptr, false);
-            ImGui::Text("PC: %04X", regs[reg_to_idx(Register::PC)]);
+            ImGui::Text("Physical: %06X", (_machine->segmentBase(1) + ip) & 0xffffff);
             ImGui::NextColumn();
-            ImGui::Text("IP: %04X", ip); //ImGui::NextColumn();
+            ImGui::Text("IP: %04X", ip);
             ImGui::NextColumn();
-            ImGui::Text("IND: %04X", _machine->getInstructionPointer());
-
+            ImGui::Text("Microaddress: %03X", _machine->microaddress());
+            ImGui::NextColumn();
+            ImGui::Text("MSW: %04X", _machine->cpuState().regs[23].value_or(0));
+            ImGui::Columns(1);
             ImGui::Separator();
-            ImGui::Columns(1, nullptr, false);
-            ImGui::Text("Internal Registers:");
-            ImGui::Columns(4, nullptr, false);
-            ImGui::Text("TMPA: %04X", regs[reg_to_idx(Register::TMPA)]);
-            ImGui::NextColumn();
-            ImGui::Text("TMPB: %04X", regs[reg_to_idx(Register::TMPB)]);
-            ImGui::NextColumn();
-            ImGui::Text("TMPC : %04X", regs[reg_to_idx(Register::TMPC)]);
-            ImGui::NextColumn();
-            ImGui::Text("OPR : %04X", regs[reg_to_idx(Register::OPR)]);
-            ImGui::NextColumn();
-
-            ImGui::Separator();
-
-            // NEC CPUs use bit 15 as MF: set for native mode, clear for 8080 emulation.
-            const bool is_nec = cpuFamily(_machine->getCpuSelection().model) == CpuFamily::Nec;
             const char* const flag_names[16] = {
                 "CF", // 0
                 "1", // 1 (reserved/always 1 on some implementations)
@@ -145,10 +133,10 @@ void CpuStatusWindow::show(bool* open) {
                 "IF", // 9
                 "DF", // 10
                 "OF", // 11
-                "RES", // 12
-                "RES", // 13
-                "RES", // 14
-                is_nec ? "MF" : "RES" // 15
+                "IOPL0", // 12
+                "IOPL1", // 13
+                "NT", // 14
+                "RES" // 15
             };
 
             // FLAGS display: show hex value and a styled 16-bit flag breakdown
@@ -239,14 +227,11 @@ void CpuStatusWindow::show(bool* open) {
 
             ImGui::Separator();
             ImGui::Columns(1, nullptr, false);
-            ImGui::Text("ALU: %0X", _machine->getALU());
+            ImGui::Text("SIGMA: %04X", _machine->cpuState().sigma.value_or(0));
 
             ImGui::Separator();
             ImGui::Columns(1, nullptr, false);
             ImGui::Text("CPU: %s", _machine->getCpuName().c_str());
-            if (is_nec) {
-                ImGui::Text("Mode: %s", (flags & 0x8000) ? "Native" : "8080 emulation");
-            }
             ImGui::Text("Microcode State: %s", _machine->getExecutionState());
 
             ImGui::Separator();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 Daniel Balsom
+// Copyright (C) 2026-2027 Daniel Balsom
 #include "../src/core/StubBus.h"
 #include <cstdio>
 #include <cstdlib>

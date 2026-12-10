@@ -109,7 +109,8 @@
 /cmake-build-debug/CPackConfig.cmake
 /cmake-build-debug/CPackSourceConfig.cmake
 
-/roms/GLABIOS_0.4.0_8X.ROM
+/roms/*
+!/roms/README.md
 /roms/*.png
 /notes/glabios_checkpoints.txt
 
@@ -119,3 +120,5 @@ imgui.ini
 
 /cmake-build*
 /benchmarks
+/build/
+/atce.toml

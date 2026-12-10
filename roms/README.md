@@ -1,11 +1,8 @@
 # ROMs
 
-## 1501512.u18
+## AT system BIOS
 
-This binary represents the upper 32K ROM of an IBM XT.
-The 1501512.u18 file checked into this repository contains an 8K image of [GLaBIOS 0.4](https://glabios.org/), a clean-room, open-source reimplementation of the IBM BIOS.
-
-You may replace it with a genuine IBM ROM at your discretion.
+The default machine uses the two 32 KiB Award 5170 dumps named in [atce.default.toml](../atce.default.toml). Place both in this directory. U27 connects to D7–D0 and supplies even-addressed bytes. U47 connects to D15–D8 and supplies odd-addressed bytes. The pair occupies `0x0F0000..0x0FFFFF` and also appears at `0xFF0000..0xFFFFFF` for reset.
 
 ## 5788005.u33
 

@@ -1,489 +1,213 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 Daniel Balsom
-#include <format>
-
-#include "SingleStep.h"
-#include "SstComparison.h"
+// Copyright (C) 2026-2027 Daniel Balsom
 #include "TestRunner.h"
+#include <array>
+#include <format>
+#include <map>
+#include "GeneratedCpu.h"
+#include "mooreader.h"
 
-#include <ranges>
-#include <type_traits>
+namespace {
+using Cpu = marty::mc286::GeneratedCpu;
+using Case = Moo::Reader::Test;
+constexpr std::array<unsigned, 14> registers{0, 3, 1, 2, 9, 10, 11, 8, 4, 5, 6, 7, 13, 14};
 
-Register MooRegToRegister(const Moo::REG16 reg) {
-    switch (reg) {
-        case Moo::REG16::AX:
-            return Register::AX;
-        case Moo::REG16::BX:
-            return Register::BX;
-        case Moo::REG16::CX:
-            return Register::CX;
-        case Moo::REG16::DX:
-            return Register::DX;
-        case Moo::REG16::CS:
-            return Register::CS;
-        case Moo::REG16::SS:
-            return Register::SS;
-        case Moo::REG16::DS:
-            return Register::DS;
-        case Moo::REG16::ES:
-            return Register::ES;
-        case Moo::REG16::SP:
-            return Register::SP;
-        case Moo::REG16::BP:
-            return Register::BP;
-        case Moo::REG16::SI:
-            return Register::SI;
-        case Moo::REG16::DI:
-            return Register::DI;
-        case Moo::REG16::IP:
-            return Register::PC;
-        case Moo::REG16::FLAGS:
-            return Register::FLAGS;
-        default:
-            throw std::runtime_error("Unknown MOO REG16");
+// Replay each case on a private bus. RAM has no PC motherboard ROM or I/O devices.
+struct Access {
+    uint32_t address;
+    uint8_t value;
+    bool write, io;
+    bool operator==(const Access&) const = default;
+};
+
+struct CaptureBus {
+    std::map<uint32_t, uint8_t> ram;
+    std::map<uint32_t, uint8_t> written;
+    uint16_t last_data = 0;
+    std::vector<Access> accesses;
+
+    void startAccess(uint32_t, unsigned, bool, bool, bool, bool) {}
+    bool ready() const { return true; }
+    void tick() {}
+    void driveWriteData(uint16_t) {}
+    void setLock(bool) {}
+    void setPassiveOrHalt(bool) {}
+    bool interruptPending() const { return false; }
+    uint16_t acknowledge() { return 0xffff; }
+    uint8_t peek(uint32_t address) const {
+        auto it = ram.find(address);
+        return it == ram.end() ? 0 : it->second;
     }
-}
-
-// Convert internal Register enum to a human-readable string (for test reporting)
-static std::string GetRegisterString(Register r) {
-    static const char* names[] = {"ES",  "CS",   "SS",   "DS",   "IP",    "IND", "OPR", "R7", "R8", "R9",    "R10",
-                                  "R11", "TMPA", "TMPB", "TMPC", "FLAGS", "R16", "R17", "M",  "R",  "SIGMA", "ONES",
-                                  "R22", "R23",  "AX",   "CX",   "DX",    "BX",  "SP",  "BP", "SI", "DI"};
-    const auto idx = static_cast<size_t>(r);
-    return names[idx];
-}
-
-// Print differences between two 8088 FLAGS values. Returns a short textual summary of changed flags.
-static std::string printFlagDiff(uint16_t expected, uint16_t actual) {
-    // Consider the 8088 flags of interest and omit reserved bits.
-    // bit positions: 0 CF, 2 PF, 4 AF, 6 ZF, 7 SF, 8 TF, 9 IF, 10 DF, 11 OF
-    static const std::pair<int, const char*> flagMap[] = {{0, "CF"}, {2, "PF"}, {4, "AF"},  {6, "ZF"}, {7, "SF"},
-                                                          {8, "TF"}, {9, "IF"}, {10, "DF"}, {11, "OF"}};
-
-    std::string out;
-    bool first = true;
-    for (const auto& p : flagMap) {
-        const int bit = p.first;
-        const char* name = p.second;
-        const int e = (expected >> bit) & 1;
-        const int a = (actual >> bit) & 1;
-        if (e != a) {
-            if (!first) {
-                out += "; ";
-            }
-            out += std::format("{}:e{},a{}", name, e, a);
-            first = false;
+    void record(uint32_t address, unsigned width, uint16_t value, bool write, bool io) {
+        for (unsigned i = 0; i < width; ++i) {
+            accesses.push_back({(address + i) & (io ? 0xffffu : 0xffffffu), uint8_t(value >> (8*i)), write, io});
         }
     }
-    if (out.empty()) {
-        return std::string("(no bit-level differences detected)");
+    uint16_t read(uint32_t address, unsigned width, bool fetch, bool io, uint64_t) {
+        last_data = io ? 0xffff : peek(address);
+        if (!io && width == 2) { last_data |= uint16_t(peek((address + 1) & 0xffffff)) << 8; }
+        if (!fetch) { record(address, width, last_data, false, io); }
+        return last_data;
+    }
+    void write(uint32_t address, uint16_t data, unsigned width, bool io, uint64_t) {
+        last_data = data;
+        record(address, width, data, true, io);
+        if (io) { return; }
+        for (unsigned i = 0; i < width; ++i) {
+            auto a = (address + i) & 0xffffff;
+            ram[a] = written[a] = uint8_t(data >> (8 * i));
+        }
+    }
+};
+
+unsigned busStatus(const Cpu::Cycle& c) {
+    if (c.halt) { return 4; }
+    if (c.acknowledge) { return 0; }
+    if (c.fetch) { return 13; }
+    if (c.io) { return c.write ? 10 : 9; }
+    return c.write ? 6 : 5;
+}
+
+std::string compareCycle(const Cpu::Cycle& c, const Moo::Reader::Cycle& expected, uint16_t data) {
+    using Phase = Cpu::BusPhase;
+    const unsigned t = c.phase == Phase::Idle ? 0 : c.phase == Phase::Address ? 1 : 2;
+    if (t != expected.t_state) {
+        return std::format("clock {} T-state {}, expected {}", c.timestamp, t, expected.t_state);
+    }
+    if (c.phase == Phase::Address) {
+        if (busStatus(c) != expected.bus_status || c.address != expected.address_latch) {
+            return std::format("clock {} status {} at {:06X}, expected {} at {:06X}", c.timestamp,
+                busStatus(c), c.address, expected.bus_status, expected.address_latch);
+        }
+        if (!c.halt && !c.acknowledge) {
+            const bool upper_lane = c.bytes == 2 || (c.address & 1);
+            if (upper_lane == bool(expected.pin_bitfield0.bhe)) {
+                return std::format("clock {} byte enable differs", c.timestamp);
+            }
+        }
+    }
+    if (c.phase == Phase::Complete && c.bytes && !c.halt) {
+        const uint16_t other = (c.address & 1) ? expected.data_bus >> 8 : expected.data_bus;
+        const uint16_t mask = c.bytes == 2 ? 0xffff : 0xff;
+        if ((data & mask) != (other & mask)) {
+            return std::format("clock {} data {:04X}, expected {:04X}", c.timestamp, data & mask, other & mask);
+        }
+    }
+    return {};
+}
+
+// A capture latches address and byte lanes at Ts. Its data is valid at Tc.
+std::vector<Access> dataAccesses(const Case& test) {
+    std::vector<Access> out;
+    const Moo::Reader::Cycle* start = nullptr;
+    for (const auto& c : test.cycles) {
+        if (c.t_state == 1) { start = &c; }
+        if (c.t_state != 2 || !start) { continue; }
+        const auto status = start->bus_status;
+        if (status == 5 || status == 6 || status == 9 || status == 10) {
+            const bool io = status == 9 || status == 10;
+            const auto a = start->address_latch;
+            const unsigned width = ((a & 1) || start->pin_bitfield0.bhe) ? 1 : 2;
+            for (unsigned i = 0; i < width; ++i) {
+                out.push_back({(a+i) & (io ? 0xffffu : 0xffffffu), uint8_t(c.data_bus >> (8*((a & 1) + i))),
+                               status == 6 || status == 10, io});
+            }
+        }
+        start = nullptr;
     }
     return out;
 }
 
+std::string runCase(Cpu& cpu, const Case& test, bool cycles) {
+    CaptureBus bus;
+    auto initial = Cpu::resetState();
+    for (auto r : Moo::REG16Range()) {
+        if (!test.init_state.regs.HasRegister(r)) { return "missing initial register"; }
+        initial.regs[registers.at(unsigned(r))] = test.GetInitialRegister(r);
+    }
+    for (unsigned i = 0; i < 4; ++i) { initial.segmentCaches[i].base = uint32_t(*initial.regs[8+i]) << 4; }
+    for (const auto& byte : test.init_state.ram) { bus.ram[byte.address] = byte.value; }
+    auto expected_ram = bus.ram;
+    for (const auto& byte : test.final_state.ram) { expected_ram[byte.address] = byte.value; }
+    cpu.reset(std::move(initial));
+
+    constexpr unsigned clock_limit = 1000000;
+    unsigned clocks = 0;
+    while (!cpu.haltedOnBus() && !cpu.shutdown() && clocks < clock_limit) {
+        if (cycles) {
+            if (clocks >= test.cycles.size()) { return "capture ended before HALT"; }
+            const auto snapshot = cpu.clock(bus);
+            auto difference = compareCycle(snapshot, test.cycles[clocks], bus.last_data);
+            if (!difference.empty()) { return difference; }
+        } else { cpu.clockFast(bus); }
+        ++clocks;
+    }
+    if (cpu.shutdown()) { return "CPU entered shutdown"; }
+    if (!cpu.haltedOnBus()) { return "timeout waiting for HALT"; }
+    if (cycles && clocks != test.cycles.size()) { return "HALT preceded end of capture"; }
+    // Hardware ends the trace at HALT Ts, then samples architectural state via NMI.
+    // The EU can retire HLT after that bus edge. Let it publish its final IP.
+    while (!cpu.halted() && !cpu.shutdown() && clocks < clock_limit) { cpu.clockFast(bus); ++clocks; }
+    if (!cpu.halted()) { return "HALT bus cycle without instruction retirement"; }
+
+    for (auto r : Moo::REG16Range()) {
+        const auto value = cpu.state().regs[registers.at(unsigned(r))];
+        const auto expected = test.GetFinalRegister(r, false);
+        const auto mask = test.final_state.masks.HasRegister(r) ? test.final_state.masks.GetRegister(r) : 0xffff;
+        if (!value || (cpu.state().regKnownMasks[registers.at(unsigned(r))] & mask) != mask || ((*value ^ expected) & mask)) {
+            return std::format("{} {:04X}, expected {:04X} (mask {:04X})",
+                Moo::GetRegister16Name(r), value.value_or(0), expected, mask);
+        }
+    }
+    for (const auto& [address, expected] : expected_ram) {
+        if (bus.peek(address) != expected) {
+            return std::format("RAM[{:06X}] {:02X}, expected {:02X}", address, bus.peek(address), expected);
+        }
+    }
+    if (bus.accesses != dataAccesses(test)) { return "ordered data bus accesses differ"; }
+    for (const auto& [address, data] : bus.written) {
+        if (!expected_ram.contains(address)) { return std::format("unexpected write at {:06X}", address); }
+    }
+    return {};
+}
+} // namespace
+
 bool TestRunner::runAllTests(size_t max_tests) {
-
-    std::cout << "CPU: " << cpuSelectionName(selection_) << "\n";
-    std::cout << "Validation: " << (cycle_validation_ ? "cycles" : "architecture") << "\n";
-    bool all_ok = !files_.empty();
-    for (const auto& filepath : files_) {
-        if (!runTestFile(filepath, max_tests)) {
-            all_ok = false;
-        }
-    }
-
-    // Print a summary of test results
-    printSummary();
-
-    return all_ok;
-}
-
-bool TestRunner::runTestFile(const std::filesystem::path& filepath, size_t max_tests) {
-    Moo::Reader reader;
-
-    std::cout << "Loading MOO file: " << filepath << "\n";
-    reader.AddFromFile(filepath.generic_string());
-
-    std::cout << "\n========================================\n";
-    std::cout << "MOO File Information\n";
-    std::cout << "========================================\n";
-    const auto header = reader.GetHeader();
-    const auto version = header.GetVersion();
-    intel_v2_capture_ = header.cpu_type == Moo::Reader::CPU8086 && header.GetVersionU16() >= 0x0102;
-    std::cout << "Version: " << static_cast<int>(version.first) << "." << static_cast<int>(version.second) << "\n";
-    std::cout << "CPU: " << header.cpu_name << "\n";
-    std::cout << "Test Count: " << header.test_count << "\n";
-
-    const auto expected_model = selection_.model == CpuModel::NecV20 ? Moo::Reader::CPUV20 :
-        selection_.model == CpuModel::NecV30 ? Moo::Reader::CPUV30 :
-        selection_.model == CpuModel::Intel8086 ? Moo::Reader::CPU8086 : Moo::Reader::CPU8088;
-    if (header.cpu_type != expected_model) {
-        std::cerr << "SST file model does not match selected " << cpuSelectionId(selection_) << '\n';
-        return false;
-    }
-    ++total_files_run_;
-    if (cpuFamily(selection_.model) == CpuFamily::Nec) {
-        return runCases<NecCpu>(reader, filepath, max_tests);
-    }
-    if (selection_.execution == CpuExecution::Generated) {
-        return runCases<xtce::generated::Cpu<SstBus>>(reader, filepath, max_tests);
-    }
-    if (selection_.model == CpuModel::Intel8086) {
-        return runCases<Cpu<SstBus, uint16_t, 6>>(reader, filepath, max_tests);
-    }
-    return runCases<Cpu<SstBus>>(reader, filepath, max_tests);
-}
-
-template<class CpuType>
-bool TestRunner::runCases(Moo::Reader& reader, const std::filesystem::path& filepath, size_t max_tests) {
-    CpuType cpu = [&]() {
-        if constexpr (std::is_same_v<CpuType, NecCpu>) {
-            using Model = marty::nec::GeneratedCpu::Model;
-            return CpuType(selection_.model == CpuModel::NecV30 ? Model::V30 : Model::V20, true);
-        } else if constexpr (std::is_same_v<CpuType, xtce::generated::Cpu<SstBus>>) {
-            using Model = marty::intel::GeneratedCpu::Model;
-            return CpuType(selection_.model == CpuModel::Intel8086 ? Model::Intel8086 : Model::Intel8088);
-        } else {
-            return CpuType{};
-        }
-    }();
-    bool file_ok = true;
-    const auto filename = filepath.lexically_proximate(report_base_).generic_string();
-    // Run up to max_tests for this file (if max_tests == 0, run all)
-    size_t per_file_count = 0;
-    for (const auto& test : reader) {
-        if (max_tests != 0 && per_file_count >= max_tests) {
-            break; // per-file cap reached
-        }
-        if (!runTest(cpu, test, filename)) {
-            file_ok = false;
-        }
-        ++per_file_count;
-    }
-
-    return file_ok;
-}
-
-// Empty-queue v2 captures start at the first code fetch. Prefetched captures
-// start at the first QS pulse. Count opcode/prefix pulses to include setup
-// instructions and the trailing NOPs used to expose delayed interrupts.
-template<class CpuType>
-static SingleStepResult run8086Capture(CpuType& cpu, const Moo::Reader::Test& test, std::vector<CpuBusCycle>& trace) {
-    const auto& cycles = test.cycles;
-    auto remaining = std::ranges::count(cycles, 1, &Moo::Reader::Cycle::queue_op_status);
-    const bool prefetched = !test.init_state.queue.bytes.empty();
-    const int limit = static_cast<int>(cycles.size()) + 256;
-    for (int clock = 1; clock <= limit; ++clock) {
-        cpu.run_for(1);
-        const auto& pins = cpu.getBusCycle();
-        const bool first = pins.queue_status == QueueReadState::FirstByte;
-        if (trace.empty() && !(prefetched ? first : pins.ale)) {
-            continue;
-        }
-        if (first && remaining-- == 0) {
-            cpu.finishEuWriteback();
-            return {clock, true, static_cast<int>(trace.size())};
-        }
-        const auto i = trace.size();
-        trace.push_back(pins);
-        if (i < cycles.size()) {
-            cpu.getBus()->irq = cycles[i].pin_bitfield0.intr;
-            cpu.setNmiLine(cycles[i].pin_bitfield0.nmi);
-        }
-    }
-    return {limit, false, static_cast<int>(trace.size())};
-}
-
-template<class CpuType>
-static SingleStepResult executeSstCase(CpuType& cpu, const Moo::Reader::Test& test, bool intel_v2_capture,
-                                       bool logging, std::vector<CpuBusCycle>& trace) {
-    cpu.reset();
-    cpu.getBus()->reset();
-
-    // Set initial registers
-    for (const auto r : Moo::REG16Range()) {
-        cpu.setRegister(MooRegToRegister(r), test.GetInitialRegister(r));
-    }
-
-    // Write initial RAM
-    for (const auto& [address, value] : test.init_state.ram) {
-        cpu.getBus()->ram()[address & 0xfffff] = value;
-    }
-
-    const auto prefetched = std::min(test.bytes.size(), test.init_state.queue.bytes.size());
-
-    if (!intel_v2_capture) {
-        cpu.getBus()->setInstructionFetchBytes(test.bytes.size() - prefetched);
-        if constexpr (!std::is_same_v<CpuType, Cpu<SstBus>>) {
-            cpu.getBus()->setInstructionStream(test.bytes, prefetched);
-        }
-    }
-    cpu.getBus()->capture = true;
-    cpu.setPrefetchQueue(test.init_state.queue.bytes);
-    cpu.setBusCycleCapture(true);
-
-    cpu.setCycleLogging(logging);
-    cpu.setCycleLogCapacity(64);
-    cpu.setTestNumber(test.index);
-
-    trace.clear();
-    trace.reserve(test.cycles.size());
-
-    if constexpr (std::is_same_v<CpuType, xtce::generated::Cpu<SstBus>> || std::is_same_v<CpuType, Cpu<SstBus, uint16_t, 6>>) {
-        if (intel_v2_capture && !test.cycles.empty()) {
-            return run8086Capture(cpu, test, trace);
-        }
-    }
-    return runSingleStepObserved(cpu, test.bytes.size(), [&](int) { trace.push_back(cpu.getBusCycle()); });
-}
-
-template<class CpuType>
-bool TestRunner::runTest(CpuType& cpu, const Moo::Reader::Test& test, const std::string& fname) {
-    ++total_tests_run_;
-    auto& summary = file_summaries_[fname];
-    ++summary.total;
-    const bool save_detail = summary.details_saved < 3;
-    std::vector<CpuBusCycle> trace;
-    const auto step = executeSstCase(cpu, test, intel_v2_capture_, false, trace);
-
-    const bool word_bus = selection_.model == CpuModel::NecV30 || selection_.model == CpuModel::Intel8086;
-    auto [timing, bus, queue] = compareSstTrace(test.cycles, trace, word_bus, intel_v2_capture_);
-    if (test.cycles.empty()) {
-        timing = "SST has no cycle trace to validate";
-    }
-    if (!cycle_validation_) {
-        timing.clear();
-        bus.clear();
-        queue.clear();
-    }
-    const auto accesses = compareSstAccesses(test.cycles, cpu.getBus()->accesses, word_bus, intel_v2_capture_);
-    if (!accesses.empty()) { bus = accesses; }
-
-    bool reg_failed = false;
-    bool ip_failed = false;
-    bool flag_failed = false;
-    bool mem_failed = false;
-    std::string message;
-    auto add_message = [&](const std::string& text)
-    {
-        if (save_detail && !text.empty()) {
-            if (!message.empty()) {
-                message += "\n  ";
-            }
-            message += text;
-        }
-    };
-
-    if (!step.completed) {
-        add_message("Timed out waiting for the next instruction's first-byte queue status");
-    }
-
-    add_message(timing);
-    add_message(bus);
-    add_message(queue);
-
-    for (const auto r : Moo::REG16Range()) {
-        const uint16_t expected = test.GetFinalRegister(r, false);
-        // PC is the BIU fetch pointer. At the terminating first-byte signal,
-        // the address of the newly decoded instruction is the architectural IP.
-        const uint16_t actual = r == Moo::REG16::IP ? cpu.getInstructionPointer() : cpu.getRegister(MooRegToRegister(r));
-
-        if (matchesSstRegister(test, r, actual)) {
-            continue;
-        }
-
-        if (r == Moo::REG16::FLAGS) {
-            flag_failed = true;
-            add_message(std::format("FLAGS: expected {:04X}, got {:04X} | {}", expected, actual,
-                                    printFlagDiff(expected, actual)));
-        }
-        else {
-            if (r == Moo::REG16::IP) {
-                ip_failed = true;
-            }
-            else {
-                reg_failed = true;
-            }
-            add_message(std::format("Register {}: expected {:04X}, got {:04X}", GetRegisterString(MooRegToRegister(r)),
-                                    expected, actual));
-        }
-    }
-
-    // Validate final RAM array
-    for (const auto& [address, expected] : test.final_state.ram) {
-        const auto actual = cpu.getBus()->ram()[address & 0xfffff];
-        if (actual != expected) {
-            if (!mem_failed) {
-                add_message(std::format("Memory[{:#07X}]: expected {:02X}, got {:02X}", address, expected, actual));
-            }
-            mem_failed = true;
-        }
-    }
-
-    const bool timing_failed = !timing.empty();
-    const bool bus_failed = !bus.empty();
-    const bool queue_failed = !queue.empty();
-    const bool failed = !step.completed || reg_failed || ip_failed || flag_failed || mem_failed || timing_failed ||
-        bus_failed || queue_failed;
-
-    if (failed) {
-        ++total_failed_;
-        ++summary.failed;
-        summary.reg_failed += reg_failed;
-        summary.ip_failed += ip_failed;
-        summary.flag_failed += flag_failed;
-        summary.mem_failed += mem_failed;
-        summary.timing_failed += timing_failed;
-        summary.bus_failed += bus_failed;
-        summary.queue_failed += queue_failed;
-        summary.timeout_failed += !step.completed;
-        total_flag_failed_ += flag_failed;
-
-        if (save_detail) {
-            executeSstCase(cpu, test, intel_v2_capture_, true, trace);
-            FailureDetail detail{};
-            detail.file = fname;
-            detail.test_index = test.index;
-            detail.test_name = test.name;
-
-            if (test.has_hash) {
-                for (auto byte : test.hash) {
-                    detail.test_hash += std::format("{:02x}", byte);
+    std::ranges::sort(files_);
+    if (files_.empty()) { std::cerr << "No matching 286 MOO files found\n"; return false; }
+    size_t passed = 0, failed = 0, revoked = 0;
+    bool file_error = false;
+    Cpu cpu;
+    for (const auto& file : files_) {
+        try {
+            Moo::Reader reader;
+            auto revocations = file.parent_path().parent_path() / "revocation_list.txt";
+            if (std::filesystem::exists(revocations)) { reader.AddRevocationList(revocations.string()); }
+            reader.AddFromFile(file.string());
+            if (reader.GetHeader().cpu_type != Moo::Reader::CPU286) { throw std::runtime_error("expected a 286 capture"); }
+            size_t count = 0, bad = 0;
+            for (const auto& test : reader) {
+                if (max_tests && count >= max_tests) { break; }
+                if (reader.IsRevoked(test)) { ++revoked; continue; }
+                ++count;
+                std::string difference;
+                try { difference = runCase(cpu, test, compare_cycles_); }
+                catch (const std::exception& e) { difference = e.what(); }
+                if (!difference.empty()) {
+                    if (++bad <= 3) {
+                        std::cerr << file.filename().string() << " #" << test.index << " " << test.name
+                                  << " - " << difference << '\n';
+                    }
                 }
             }
-
-            detail.cycles_taken = step.instruction_cycles;
-            detail.message = std::move(message);
-
-            for (const auto r : Moo::REG16Range()) {
-                detail.regs.push_back(r == Moo::REG16::IP ? cpu.getInstructionPointer()
-                                                          : cpu.getRegister(MooRegToRegister(r)));
-            }
-
-            for (const auto& entry : cpu.getCycleLogBuffer()) {
-                cpu.formatCycleLogEntry(entry, detail.cycle_logs.emplace_back());
-            }
-
-            failure_details_.push_back(std::move(detail));
-            ++summary.details_saved;
+            passed += count - bad;
+            failed += bad;
+            std::cout << file.filename().string() << "  " << count - bad << "/" << count << " passed\n";
+        } catch (const std::exception& e) {
+            std::cerr << file.string() << " - " << e.what() << '\n';
+            file_error = true;
         }
     }
-    else {
-        ++total_passed_;
-        ++summary.passed;
-    }
-    return !failed;
-}
-
-// Print registers in a compact grouped format from a snapshot vector taken in Moo::REG16 order.
-static void printRegisters(const std::vector<uint16_t>& regs, int indent = 0, std::ostream& os = std::cout) {
-    // Build a mapping from Moo::REG16 -> value using the same iteration order used when capturing the snapshot.
-    std::unordered_map<int, uint16_t> map;
-    size_t i = 0;
-    for (const auto r : Moo::REG16Range()) {
-        if (i < regs.size()) {
-            map[static_cast<int>(r)] = regs[i++];
-        }
-    }
-
-    auto get = [&](Moo::REG16 r) -> uint16_t
-    {
-        auto it = map.find(static_cast<int>(r));
-        return it != map.end() ? it->second : 0;
-    };
-
-    // Create padding string
-    const std::string pad(indent, ' ');
-
-    // Helper to format 16-bit hex
-    auto hx = [](uint16_t v) { return std::format("{:04X}", static_cast<unsigned>(v)); };
-
-    // Primary/general registers
-    os << pad
-       << std::format("AX: {} BX: {} CX: {} DX: {}\n", hx(get(Moo::REG16::AX)), hx(get(Moo::REG16::BX)),
-                      hx(get(Moo::REG16::CX)), hx(get(Moo::REG16::DX)));
-    // Index/stack regs
-    os << pad
-       << std::format("SI: {} DI: {} BP: {} SP: {}\n", hx(get(Moo::REG16::SI)), hx(get(Moo::REG16::DI)),
-                      hx(get(Moo::REG16::BP)), hx(get(Moo::REG16::SP)));
-    // Segment registers
-    os << pad
-       << std::format("CS: {} DS: {} ES: {} SS: {}\n", hx(get(Moo::REG16::CS)), hx(get(Moo::REG16::DS)),
-                      hx(get(Moo::REG16::ES)), hx(get(Moo::REG16::SS)));
-    // IP and FLAGS
-    const uint16_t ip = get(Moo::REG16::IP);
-    const uint16_t flags = get(Moo::REG16::FLAGS);
-    os << pad << std::format("IP:*{}    FLAGS:*{} ", hx(ip), hx(flags));
-
-    // Compact FLAGS decode: produce a compact bit+letter sequence e.g. "1o0d1i..."
-    struct FlagInfo
-    {
-        int bit;
-        char code;
-        const char* name;
-    };
-    static const FlagInfo flagOrder[] = {{11, 'o', "OF"}, {10, 'd', "DF"}, {9, 'i', "IF"},
-                                         {8, 't', "TF"},  {7, 's', "SF"},  {6, 'z', "ZF"},
-                                         {4, 'a', "AF"},  {2, 'p', "PF"},  {0, 'c', "CF"}};
-
-    std::string compact;
-    for (const auto& f : flagOrder) {
-        const int val = (flags >> f.bit) & 1;
-        compact += (val ? '1' : '0');
-        compact += f.code;
-    }
-
-    os << compact;
-    os << '\n';
-}
-
-void TestRunner::printSummary() const {
-    FileSummary totals;
-    std::vector<std::pair<std::string, FileSummary>> items(file_summaries_.begin(), file_summaries_.end());
-    std::ranges::sort(items, [](const auto& a, const auto& b) { return a.first < b.first; });
-
-    for (const auto& s : items | std::views::values) {
-        totals.ip_failed += s.ip_failed;
-        totals.timing_failed += s.timing_failed;
-        totals.bus_failed += s.bus_failed;
-        totals.queue_failed += s.queue_failed;
-        totals.timeout_failed += s.timeout_failed;
-    }
-
-    std::cout << std::format("\n====== Test Summary ======\nFiles: {}\nTests run: {}\nPassed: {}\nFailed: {}\n"
-                             "Flag failures: {}\nIP failures: {}\nTiming failures: {}\nBus failures: {}\n"
-                             "Queue failures: {}\nTimeouts: {}\n",
-                             total_files_run_, total_tests_run_, total_passed_, total_failed_, total_flag_failed_,
-                             totals.ip_failed, totals.timing_failed, totals.bus_failed, totals.queue_failed,
-                             totals.timeout_failed);
-
-    std::cout << "\nPer-file results (counts are tests; failure categories may overlap):\n";
-
-    constexpr auto row = "{:<20}{:>9}{:>9}{:>9}{:>11}{:>11}{:>11}{:>10}{:>10}{:>10}{:>10}{:>9}\n";
-    std::cout << std::format(row, "File", "Total", "Passed", "Failed", "RegFailed", "MemFailed", "FlagFailed",
-                             "IPFailed", "Timing", "Bus", "Queue", "Timeout");
-
-    std::cout << std::string(129, '-') << "\n";
-
-    for (const auto& [name, s] : items) {
-        std::cout << std::format(row, name, s.total, s.passed, s.failed, s.reg_failed, s.mem_failed, s.flag_failed,
-                                 s.ip_failed, s.timing_failed, s.bus_failed, s.queue_failed, s.timeout_failed);
-    }
-
-    std::cout << "==========================\n";
-
-    if (!failure_details_.empty()) {
-        std::cout << "\nFailure samples (first 3 failing tests per file; first difference per signal category):\n";
-
-        for (const auto& fd : failure_details_) {
-            std::cout << std::format("File: {} Test [{:05}]: {}\n  Hash: {}\n  {}\n  Instruction cycles: {}\n", fd.file,
-                                     fd.test_index, fd.test_name, fd.test_hash, fd.message, fd.cycles_taken);
-
-            printRegisters(fd.regs, 2);
-
-            for (const auto& line : fd.cycle_logs) {
-                std::cout << "    " << line << "\n";
-            }
-        }
-    }
+    std::cout << "Passed " << passed << ", failed " << failed << ", revoked " << revoked << '\n';
+    return passed && !failed && !file_error;
 }
