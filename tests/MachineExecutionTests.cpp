@@ -17,6 +17,11 @@ int main(int argc, char** argv) {
         at.stepInstruction();
         check(at.segmentBase(1) == 0xf0000 && at.getInstructionPointer() == 0xe05b,
               "Award far jump from the reset alias to F000:E05B");
+        at.setBreakpoint(0xf000, 0x82b8);
+        at.run();
+        at.run_for(30000000);
+        check(at.breakpointHit() && (at.cpuState().regs[0].value_or(0) & 0xff) == 0xa0,
+              "Award POST completes the keyboard controller self-test and reads its input port");
         return 0;
     }
     Machine machine;

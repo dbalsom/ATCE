@@ -365,6 +365,17 @@ static void cgaDmaTiming() {
 }
 
 int main() {
+    {
+        Bus bus;
+        for (unsigned port : {0x0300u, 0x0301u, 0x0700u, 0xff00u, 0x0080u}) {
+            bus.startAccess(port, BusStatus::IoWrite, 1);
+            bus.writeTransfer(port, port == 0x0300 ? 0x02 : 0xff, 1, BusStatus::IoWrite);
+        }
+        require(bus.awardPostCode() == 0x02, "only port 0300h updates the Award POST code");
+        bus.reset();
+        require(!bus.awardPostCode(), "reset clears the Award POST code");
+    }
+
     cgaByteTiming();
     nativeMemory();
     isaMemory();

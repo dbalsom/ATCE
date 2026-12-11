@@ -43,6 +43,7 @@ public:
         uint16_t value() const { return lowEnabled() ? data : uint16_t(data >> 8); }
     };
     const DataBus& dataBus() const { return data_bus_; }
+    std::optional<uint8_t> awardPostCode() const { return award_post_code_; }
 
     Bus() {
         pit_.setGate(0, true);
@@ -95,6 +96,7 @@ public:
     void reset() {
         memory_.clearRam();
         data_bus_ = {};
+        award_post_code_.reset();
         dmac_.reset();
         std::ranges::fill(dma_pages_, 0);
         pic_.reset();
@@ -443,6 +445,11 @@ public:
                 case 0xa0:
                     nmi_enabled_ = (data & 0x80) != 0;
                     break;
+                case 0x0300:
+                    if (address_ == 0x0300) {
+                        award_post_code_ = data;
+                    }
+                    break;
                 case 0x3C0:
                     cga_.writeIO(address_ & 0x0F, data);
                     break;
@@ -757,6 +764,7 @@ private:
 
     Memory memory_;
     DataBus data_bus_;
+    std::optional<uint8_t> award_post_code_;
     uint32_t address_;
     BusStatus bus_status_;
     int cycle_;
