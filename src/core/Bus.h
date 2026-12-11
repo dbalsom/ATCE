@@ -70,6 +70,7 @@ public:
     FDC* fdc() { return &fdc_; }
     DMAC* dmac() { return &dmac_; }
 
+    void keyEvent(Keyboard::Key key, bool pressed) { kb_.keyEvent(key, pressed); }
     void enqueueScanCode(const uint8_t scancode) { kb_.enqueueScanCode(scancode); }
 
     // Read a byte from a physical address without changing bus state.
@@ -97,6 +98,7 @@ public:
         memory_.clearRam();
         data_bus_ = {};
         award_post_code_.reset();
+        nmi_masked_ = true;
         dmac_.reset();
         std::ranges::fill(dma_pages_, 0);
         pic_.reset();
@@ -126,7 +128,6 @@ public:
         lock_ = false;
         previous_passive_or_halt_ = true;
         last_non_dma_ready_ = true;
-        last_kb_disabled_ = true;
         last_irq6_ = false;
     }
 
@@ -209,25 +210,13 @@ public:
             }
         }
 
+        // Award BIOS checks controller busy too fast forthe slow tick (27µs)
+        kb_.tick();
+        if (kb_.interruptPending() != bool(pic_.getIRQLines() & 2)) {
+            pic_.setIRQLine(1, kb_.interruptPending());
+        }
+
         if ((_ticks & 0x3FFF) == 0) {
-            // Slow tick = ~3.43ms at 4.77MHz. Good for ticking ms-scale delays.
-
-            // Tick the keyboard. The keyboard needs to be ticked to produce reset bytes after a delay when reset,
-            // and to produce type-matic repeat keys.
-            kb_.tick();
-            if (uint8_t b = 0; ppi_.getB(6) && (pic_.getIRQLines() & 0x02) == 0 && kb_.getScanCode(b)) {
-                // PB7 holds the shift register clear and suppresses IRQ1. With
-                // the clock running, bytes sent during clear are discarded.
-                if (!ppi_.getB(7)) {
-                    xtce::log::debug() << std::format("Keyboard generated scancode: {:02X}", b) << std::endl;
-                    for (int i = 0; i < 8; ++i) {
-                        const auto bit = (b >> i) & 1;
-                        ppi_.setA(i, bit != 0);
-                    }
-                    pic_.setIRQLine(1, true);
-                }
-            }
-
             // Tick the FDC. The FDC needs to be ticked to simulate operational delays.
             fdc_.tick();
         }
@@ -252,7 +241,7 @@ public:
         // http://www.vcfed.org/forum/showthread.php?29211-Purpose-of-U90-in-XT-second-revision-board
         bool hasDMACFix = true;
 
-        if (bus_status_ != BusStatus::IoWrite || (address_ & 0x3e0) != 0x000 || !hasDMACFix) {
+        if (bus_status_ != BusStatus::IoWrite || decodeIoPort(address_) != 0x00 || !hasDMACFix) {
             last_non_dma_ready_ = nonDMAReady();
         }
         // if (_previousLock && !_lock)
@@ -406,64 +395,56 @@ public:
     }
 
     void write(uint8_t data) {
-        if (bus_status_ == BusStatus::IoWrite) {
-            // IO write
-            switch (address_ & 0x3e0) {
-                case 0x00:
-                    dmac_.write(address_ & 0x0f, data);
-                    break;
-                case 0x20:
-                    pic_.write(address_ & 1, data);
-                    break;
-                case 0x40:
-                    pit_.write(address_ & 3, data);
-                    break;
-                case 0x60:
-                    ppi_.write(address_ & 3, data);
-                    updatePPI();
-                    break;
-                case 0x80:
-                    // Don't ask me why the DMA page registers are ordered this way.
-                    switch (address_) {
-                        case 0x87:
-                            dma_pages_[0] = data;
-                            break;
-                        case 0x83:
-                            dma_pages_[1] = data;
-                            break;
-                        case 0x81:
-                            xtce::log::debug() << std::format("Write to DMA page register 2: {:02X}\n", data);
-                            dma_pages_[2] = data;
-                            break;
-                        case 0x82:
-                            dma_pages_[3] = data;
-                            break;
-                        default:
-                            break;
-                    }
-                    break;
-                case 0xa0:
-                    nmi_enabled_ = (data & 0x80) != 0;
-                    break;
-                case 0x0300:
-                    if (address_ == 0x0300) {
-                        award_post_code_ = data;
-                    }
-                    break;
-                case 0x3C0:
-                    cga_.writeIO(address_ & 0x0F, data);
-                    break;
-                case 0x3E0:
-                    fdc_.writeIO(address_ & 7, data);
-                    break;
-
-                default:
-                    break;
-            }
+        if (bus_status_ != BusStatus::IoWrite) {
+            writeMemoryByte(address_, data);
+            return;
         }
 
-        else {
-            writeMemoryByte(address_, data);
+        switch (decodeIoPort(address_)) {
+            case 0x00:
+                dmac_.write(address_ & 0x0f, data);
+                break;
+            case 0x20:
+                pic_.write(address_ & 1, data);
+                break;
+            case 0x40:
+                pit_.write(address_ & 3, data);
+                break;
+            case 0x60:
+                kb_.write(false, data);
+                break;
+            case 0x61:
+                ppi_.write(1, data);
+                updatePPI();
+                break;
+            case 0x64:
+                kb_.write(true, data);
+                break;
+            case 0x70:
+                nmi_masked_ = (data & 0x80) != 0;
+                break;
+            case 0x81:
+                xtce::log::debug() << std::format("Write to DMA page register 2: {:02X}\n", data);
+                dma_pages_[2] = data;
+                break;
+            case 0x82:
+                dma_pages_[3] = data;
+                break;
+            case 0x83:
+                dma_pages_[1] = data;
+                break;
+            case 0x87:
+                dma_pages_[0] = data;
+                break;
+            case 0x0300:
+                award_post_code_ = data;
+                break;
+            case 0x03d0:
+                cga_.writeIO(address_ & 0x0f, data);
+                break;
+            case 0x03f0:
+                fdc_.writeIO(address_ - 0x03f0, data);
+                break;
         }
     }
 
@@ -479,53 +460,41 @@ public:
             return i;
         }
         if (bus_status_ == BusStatus::IoRead) {
-            // IO read
-
-            // noisy trace debug
-            // xtce::log::trace() << "IO read from port " << std::hex << _address << std::dec << "\n" << std::flush;
-
-            // Read from IO port
-            switch (address_ & 0x3e0) {
+            switch (decodeIoPort(address_)) {
                 case 0x00:
                     return dmac_.read(address_ & 0x0f);
                 case 0x20:
                     return pic_.read(address_ & 1);
                 case 0x40:
-                    {
-                        const uint8_t b = pit_.read(address_ & 3);
-                        // xtce::log::trace() << "PIT read from port " << std::hex << (_address & 3)
-                        //     << ": " << std::hex << static_cast<int>(b) << std::dec << "\n";
-                        return b;
-                    }
+                    return pit_.read(address_ & 3);
                 case 0x60:
                     {
-                        // xtce::log::trace() << "PPI read from port " << std::hex << (_address & 3) << std::dec <<
-                        // "\n";
-                        const uint8_t b = ppi_.read(address_ & 3);
+                        const auto data = kb_.readData();
+                        pic_.setIRQLine(1, false);
+                        return data;
+                    }
+                case 0x61:
+                    {
+                        const auto data = ppi_.read(1);
                         updatePPI();
-                        return b;
+                        return data;
                     }
-                case 0x80:
-                    switch (address_) {
-                        case 0x87:
-                            return dma_pages_[0];
-                        case 0x83:
-                            return dma_pages_[1];
-                        case 0x81:
-                            return dma_pages_[2];
-                        case 0x82:
-                            return dma_pages_[3];
-                        default:
-                            break;
-                    }
-                    break;
-                case 0x3C0:
-                    return cga_.readIO(address_ & 0x0F);
-                case 0x3E0:
-                    return fdc_.readIO(address_ & 7);
+                case 0x64:
+                    return kb_.status();
+                case 0x81:
+                    return dma_pages_[2];
+                case 0x82:
+                    return dma_pages_[3];
+                case 0x83:
+                    return dma_pages_[1];
+                case 0x87:
+                    return dma_pages_[0];
+                case 0x03d0:
+                    return cga_.readIO(address_ & 0x0f);
+                case 0x03f0:
+                    return fdc_.readIO(address_ - 0x03f0);
                 default:
-                    // xtce::log::trace() << "Unhandled IO read from port " << std::hex << _address << std::dec << "\n";
-                    return 0xFF;
+                    return 0xff;
             }
         }
 
@@ -590,6 +559,34 @@ private:
         NextByte,
         Complete
     };
+
+    static uint16_t decodeIoPort(uint16_t port) {
+        // IBM 5170 U123 selects a 32-port block with A5-A7 when A8 and A9 are low.
+        // A10-A15 are unconnected to the planar decoder (Type 1 sheet 13, Type 2 sheet 12).
+        if ((port & 0x0300) == 0) {
+            switch (port & 0x00e0) {
+                case 0x00:
+                    return 0x00; // DMA controller 1 uses A0-A3.
+                case 0x20:
+                    return 0x20; // Master PIC uses A0.
+                case 0x40:
+                    return 0x40; // PIT uses A0-A1.
+                case 0x60:
+                    // A4 selects the RTC bank. In the keyboard bank, odd ports
+                    // select system port B and A2 selects 8042 data or status/command.
+                    if (port & 0x10) { return 0x70 | (port & 1); }
+                    if (port & 1) { return 0x61; }
+                    return 0x60 | (port & 4);
+                case 0x80:
+                    return 0x80 | (port & 0x0f); // LS612 register select uses A0-A3.
+            }
+        }
+
+        // The IBM CGA checks A4-A9. The AT diskette adapter uses its primary port range.
+        if ((port & 0x03f0) == 0x03d0) { return 0x03d0; }
+        if (port >= 0x03f0 && port <= 0x03f7) { return 0x03f0; }
+        return port;
+    }
 
     static uint32_t addressMask(BusStatus operation) {
         return operation == BusStatus::IoRead || operation == BusStatus::IoWrite ? 0xffff : 0xffffff;
@@ -699,21 +696,6 @@ private:
     }
 
     void updatePPI() {
-        // Apply keyboard control lines at the port access, so even a short
-        // acknowledge pulse clears the shift register before the next read.
-        const bool kb_disabled = !ppi_.getB(6);
-        if (kb_disabled != last_kb_disabled_) {
-            kb_.setClockLineState(!kb_disabled);
-            last_kb_disabled_ = kb_disabled;
-        }
-        if (ppi_.getB(7)) {
-            // Clear is level-sensitive, not just a rising-edge action.
-            pic_.setIRQLine(1, false);
-            for (int i = 0; i < 8; ++i) {
-                ppi_.setA(i, false);
-            }
-        }
-
         const bool speakerMask = ppi_.getB(1);
         if (speakerMask != speaker_mask_) {
             speaker_mask_ = speakerMask;
@@ -798,13 +780,12 @@ private:
     int dma_type_;
     int speaker_cycle_;
     uint8_t dma_pages_[4];
-    bool nmi_enabled_;
+    bool nmi_masked_ = true;
     bool passive_or_halt_;
     DMAState dma_state_;
     bool lock_;
     bool previous_passive_or_halt_;
     bool last_non_dma_ready_;
-    bool last_kb_disabled_{true};
     PcSpeakerCallback speaker_callback_{nullptr};
     uint64_t _ticks{0};
 };

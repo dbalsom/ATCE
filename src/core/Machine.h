@@ -28,6 +28,7 @@ public:
     uint64_t instructionCount() const { return cpu_.instructionCount(); }
     Bus* getBus() { return &bus_; }
     uint8_t peekPhysical(uint32_t address) const { return bus_.peek(address); }
+    void keyEvent(Keyboard::Key key, bool pressed) { bus_.keyEvent(key, pressed); }
     void sendScanCode(uint8_t code) { bus_.enqueueScanCode(code); }
     uint64_t getElapsedPitTicks(bool new_frame);
 

@@ -11,10 +11,12 @@ uint8_t CGA::readIO(uint16_t address) {
         case 0:
         case 2:
         case 4:
+        case 6:
             return crtc_.read(0);
         case 1:
         case 3:
         case 5:
+        case 7:
             return crtc_.read(1);
         case 8:
             return 0xFF; // Mode register is write-only
@@ -38,11 +40,13 @@ void CGA::writeIO(uint16_t address, uint8_t data) {
         case 0:
         case 2:
         case 4:
+        case 6:
             crtc_.write(0, data);
             break;
         case 1:
         case 3:
         case 5:
+        case 7:
             crtc_.write(1, data);
             break;
         case 8:

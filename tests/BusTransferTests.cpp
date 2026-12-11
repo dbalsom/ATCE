@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #include "../src/core/Bus.h"
+#include "../src/frontend/keyboard.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -217,6 +218,50 @@ static void isaMemory() {
         "unpopulated ISA memory returns open bus");
 }
 
+static void ioPortDecoding() {
+    Bus bus;
+    bus.reset();
+    auto write = [&](uint16_t port, uint8_t data) {
+        bus.startAccess(port, BusStatus::IoWrite);
+        bus.writeTransfer(port, data, 1, BusStatus::IoWrite);
+    };
+    auto read = [&](uint16_t port) {
+        bus.startAccess(port, BusStatus::IoRead);
+        return bus.readTransfer(port, 1, BusStatus::IoRead);
+    };
+
+    write(0x0043, 0x10); // Channel 0, mode 0, low byte only.
+    write(0x0044, 0x35);
+    write(0x0140, 0x99);
+    bus.pit()->tick();
+    bus.pit()->tick();
+    write(0x0443, 0); // Latch channel 0 before reading it through each mirror.
+    require(read(0x0040) == 0x35 && read(0x0044) == 0x35 && read(0x0440) == 0x35,
+            "0040h, 0044h and 0440h select PIT channel 0");
+    require(read(0x0140) == 0xff && read(0x0240) == 0xff, "A8 or A9 high deselects the planar");
+
+    write(0xfc3f, 0x5a);
+    require(read(0x0021) == 0x5a, "master PIC ignores A1-A4 and A10-A15");
+    write(0x0491, 0x37);
+    require(read(0x0081) == 0x37, "DMA channel 2 page register mirrors at 0491h");
+    bus.writeMemoryByte(0x84, 0x23);
+    require(read(0x84) == 0xff, "unimplemented page register reads return open bus");
+
+    write(0x046e, 0xaa);
+    ticks(bus, 128);
+    require((read(0x0064) & 1) && read(0x046a) == 0x55, "8042 status and data mirrors share the output buffer");
+    write(0x046f, 3);
+    require((read(0x0061) & 3) == 3, "odd keyboard-bank ports select system port B");
+
+    write(0x07d6, 15); // 6845 cursor address low register.
+    write(0x03d7, 0x52);
+    require(read(0x03d5) == 0x52 && read(0x07d7) == 0x52, "CGA decodes its own index and data mirrors");
+    write(0x03c5, 0x99);
+    require(read(0x03d5) == 0x52 && read(0x03c5) == 0xff, "the EGA port range does not select CGA");
+    require(read(0x03f4) != 0xff && read(0x03e4) == 0xff && read(0x03fc) == 0xff &&
+            read(0x07f4) == 0xff, "only the primary diskette range selects the FDC");
+}
+
 static void wordIo() {
     Bus bus;
     bus.reset();
@@ -364,7 +409,89 @@ static void cgaDmaTiming() {
     }
 }
 
+static void keyboardController() {
+    Bus bus;
+    bus.reset();
+    auto read = [&](unsigned port) {
+        bus.startAccess(port, BusStatus::IoRead, 1);
+        return bus.readTransfer(port, 1, BusStatus::IoRead);
+    };
+    auto write = [&](unsigned port, uint8_t value) {
+        bus.startAccess(port, BusStatus::IoWrite, 1);
+        bus.writeTransfer(port, value, 1, BusStatus::IoWrite);
+        require(read(0x64) & 2, "8042 input is busy after a host write");
+        ticks(bus, 128);
+        require(!(read(0x64) & 2), "8042 consumed the host write");
+    };
+
+    require(!(read(0x64) & 3), "8042 starts with both buffers empty");
+    write(0x64, 0xaa);
+    require((read(0x64) & 0x0d) == 0x0d && read(0x60) == 0x55, "8042 self-test");
+    write(0x64, 0xab);
+    require((read(0x64) & 1) && read(0x60) == 0, "keyboard interface self-test");
+    write(0x64, 0xc0);
+    require((read(0x60) & 0xe0) == 0xa0, "unlocked CGA system in normal mode");
+
+    write(0x64, 0x60);
+    write(0x60, 0x45);
+    write(0x64, 0x20);
+    require(read(0x60) == 0x45, "controller command byte round trip");
+    write(0x64, 0xad);
+    bus.enqueueScanCode(0x1e);
+    ticks(bus, 2);
+    require(!(read(0x64) & 1), "disabled keyboard interface holds scan codes");
+    write(0x64, 0xae);
+    require((bus.pic()->getIRQLines() & 2) && read(0x60) == 0x1e, "scan code asserts IRQ1");
+    require(!(bus.pic()->getIRQLines() & 2), "reading keyboard data clears IRQ1");
+    write(0x60, 0xff);
+    require(read(0x60) == 0xfa, "keyboard acknowledges reset");
+    ticks(bus, 1);
+    require((bus.pic()->getIRQLines() & 2) && read(0x60) == 0xaa, "keyboard self-test follows ACK");
+
+    auto expectBytes = [&](std::initializer_list<unsigned> bytes) {
+        for (const auto byte : bytes) {
+            ticks(bus, 1);
+            require((read(0x64) & 1) && read(0x60) == byte, "enhanced keyboard output byte");
+        }
+        ticks(bus, 1);
+        require(!(read(0x64) & 1), "enhanced keyboard sequence complete");
+    };
+    auto tap = [&](SDL_Scancode key) {
+        bus.keyEvent(keyboardKey(key), true);
+        bus.keyEvent(keyboardKey(key), false);
+    };
+
+    write(0x60, 0xf2);
+    expectBytes({0xfa, 0xab, 0x41});
+    tap(SDL_SCANCODE_RCTRL);
+    tap(SDL_SCANCODE_KP_ENTER);
+    expectBytes({0xe0, 0x1d, 0xe0, 0x9d, 0xe0, 0x1c, 0xe0, 0x9c});
+    tap(SDL_SCANCODE_PRINTSCREEN);
+    tap(SDL_SCANCODE_PAUSE);
+    expectBytes({0xe0, 0x2a, 0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xaa,
+                 0xe1, 0x1d, 0x45, 0xe1, 0x9d, 0xc5});
+
+    write(0x64, 0x60);
+    write(0x60, 0x05); // Disable controller translation.
+    write(0x60, 0xf2);
+    expectBytes({0xfa, 0xab, 0x83});
+    tap(SDL_SCANCODE_UP);
+    tap(SDL_SCANCODE_KP_8);
+    expectBytes({0xe0, 0x75, 0xe0, 0xf0, 0x75, 0x75, 0xf0, 0x75});
+    write(0x60, 0xf0);
+    expectBytes({0xfa});
+    write(0x60, 0);
+    expectBytes({0xfa, 2});
+    write(0x60, 0xf0);
+    expectBytes({0xfa});
+    write(0x60, 1);
+    expectBytes({0xfa});
+    tap(SDL_SCANCODE_A);
+    expectBytes({0x1e, 0x9e});
+}
+
 int main() {
+    keyboardController();
     {
         Bus bus;
         for (unsigned port : {0x0300u, 0x0301u, 0x0700u, 0xff00u, 0x0080u}) {
@@ -379,6 +506,7 @@ int main() {
     cgaByteTiming();
     nativeMemory();
     isaMemory();
+    ioPortDecoding();
     wordIo();
     resetAndDma();
     cgaDmaTiming();

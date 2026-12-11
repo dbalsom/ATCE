@@ -96,6 +96,7 @@ struct AppContext
     SDL_AppResult app_quit = SDL_APP_CONTINUE;
     std::unique_ptr<Machine> machine;
     DebuggerManager dbg_manager;
+    std::array<bool, SDL_SCANCODE_COUNT> guest_keys_down{};
     bool running{true};
 
     // Blip buffer for audio
@@ -679,7 +680,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
 // ReSharper disable once CppParameterMayBeConstPtrOrRef
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) { // NOLINT(readability-non-const-parameter)
     auto* app = static_cast<AppContext*>(appstate);
-    uint8_t sc{};
 
     // Let ImGui process the event first
     ImGui_ImplSDL3_ProcessEvent(event);
@@ -708,18 +708,16 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) { // NOLINT(readabi
             //     break;
 
         case SDL_EVENT_KEY_DOWN:
-            // Only send key events to the machine if ImGui is not capturing keyboard input.
-            if (!io.WantCaptureKeyboard) {
-                sc = translate_SDL_key(event->key.key, true);
-                app->machine->sendScanCode(sc);
+            if (!io.WantCaptureKeyboard && !event->key.repeat) {
+                app->guest_keys_down[event->key.scancode] = true;
+                app->machine->keyEvent(keyboardKey(event->key.scancode), true);
             }
             break;
 
         case SDL_EVENT_KEY_UP:
-            // Only send key events to the machine if ImGui is not capturing keyboard input.
-            if (!io.WantCaptureKeyboard) {
-                sc = translate_SDL_key(event->key.key, false);
-                app->machine->sendScanCode(sc);
+            if (app->guest_keys_down[event->key.scancode]) {
+                app->guest_keys_down[event->key.scancode] = false;
+                app->machine->keyEvent(keyboardKey(event->key.scancode), false);
             }
             break;
 
