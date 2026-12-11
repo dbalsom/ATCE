@@ -122,3 +122,4 @@ imgui.ini
 /benchmarks
 /build/
 /atce.toml
+/state/at.nvram

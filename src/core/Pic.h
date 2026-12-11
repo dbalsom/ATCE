@@ -142,8 +142,7 @@ public:
     uint8_t read(const uint32_t address) {
         if ((ocw3_ & 4) != 0) {
             // Poll mode
-            acknowledge();
-            return (interruptPending() ? 0x80 : 0) + interrupt_;
+            return acknowledge() ? 0x80 | interrupt_ : 0;
         }
         if (address == 0) {
             if ((ocw3_ & 1) != 0) {
@@ -155,12 +154,15 @@ public:
         return imr_;
     }
 
-    uint8_t interruptAcknowledge() {
+    uint8_t interruptAcknowledge(PIC* secondary_pic = nullptr) {
         selection_dirty_ = true;
         if (acknowledged_bytes_ == 0) {
             acknowledge();
             acknowledged_bytes_ = 1;
             if (i86Mode()) {
+                if (secondary_pic && interrupt_ == 2 && cascadeMode() && (icw3_ & 4)) {
+                    secondary_pic->interruptAcknowledge();
+                }
                 return 0xFF;
             }
             else {
@@ -173,15 +175,18 @@ public:
                 nonSpecificEOI(rotate_in_automatic_eoi_mode_);
             }
             interrupt_pending_ = false;
-            if (slaveOn(interrupt_)) {
-                return 0xFF; // Filled in by slave PIC
+            if (secondary_pic && interrupt_ == 2 && cascadeMode() && (icw3_ & 4)) {
+                return secondary_pic->interruptAcknowledge();
+            }
+            if (hasSecondaryOn(interrupt_)) {
+                return 0xFF; // The secondary PIC supplies this byte.
             }
             return interrupt_ + (icw2_ & 0xF8);
         }
         if (acknowledged_bytes_ == 1) {
             acknowledged_bytes_ = 2;
-            if (slaveOn(interrupt_)) {
-                return 0xff; // Filled in by slave PIC
+            if (hasSecondaryOn(interrupt_)) {
+                return 0xff; // The secondary PIC supplies this byte.
             }
             if ((icw1_ & 4) != 0) {
                 // Call address interval 4
@@ -194,8 +199,8 @@ public:
             nonSpecificEOI(rotate_in_automatic_eoi_mode_);
         }
         interrupt_pending_ = false;
-        if (slaveOn(interrupt_)) {
-            return 0xff; // Filled in by slave PIC
+        if (hasSecondaryOn(interrupt_)) {
+            return 0xff; // The secondary PIC supplies this byte.
         }
         return icw2_;
     }
@@ -222,8 +227,6 @@ public:
     [[nodiscard]]
     bool interruptPending() {
         if (selection_dirty_) {
-            // Selection also updates interrupt_. Keep that side effect at the
-            // original query point, rather than moving it to register writes.
             interrupt_pending_ = findBestInterrupt() != -1;
             selection_dirty_ = false;
         }
@@ -243,7 +246,7 @@ public:
         return s;
     }
 
-    // Return whether in cascade mode (connected to master PIC) - should be false on XT
+    // Return whether in cascade mode (connected to primary PIC) - should be false on XT
     [[nodiscard]] bool cascadeMode() const { return (icw1_ & 2) == 0; }
     // Return whether level-triggered mode is enabled - should be true on XT
     [[nodiscard]] bool levelTriggered() const { return (icw1_ & 8) != 0; }
@@ -254,16 +257,16 @@ public:
 
 private:
     [[nodiscard]]
-    bool slaveOn(const int channel) const {
+    bool hasSecondaryOn(const int channel) const {
         return cascadeMode() && (icw4_ & 0xc0) == 0xc0 && (icw3_ & (1 << channel)) != 0;
     }
 
     [[nodiscard]]
-    int findBestInterrupt() {
+    int findBestInterrupt() const {
         int n = priority_;
         for (int i = 0; i < 8; ++i) {
             const uint8_t b = 1 << n;
-            const bool s = (icw4_ & 0x10) != 0 && slaveOn(n);
+            const bool s = (icw4_ & 0x10) != 0 && hasSecondaryOn(n);
             if ((isr_ & b) != 0 && !special_mask_mode_ && !s) {
                 break;
             }
@@ -274,24 +277,26 @@ private:
                 break;
             }
             n = (n + 1) & 7;
-            interrupt_ = n;
         }
         return -1;
     }
 
-    void acknowledge() {
+    bool acknowledge() {
         // Poll reads use this path directly, without interruptAcknowledge().
         selection_dirty_ = true;
         const int i = findBestInterrupt();
         if (i == -1) {
             interrupt_ = 7;
-            return;
+            return false;
         }
+        // Keep the selected line stable between the two 286 INTA cycles.
+        interrupt_ = i;
         const uint8_t b = 1 << i;
         isr_ |= b;
         if (!levelTriggered()) {
             irr_ &= ~b;
         }
+        return true;
     }
 
     void nonSpecificEOI(bool rotatePriority = false) {

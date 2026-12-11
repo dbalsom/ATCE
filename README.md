@@ -20,18 +20,15 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## Run
 
-Launch `build/Release/atce` (`atce.exe` on Windows). 
-
-The [default configuration](atce.default.toml) uses the [Award 3.03GS BIOS](https://minuszerodegrees.net/bios/bios.htm). Supply both chip dumps locally in `roms/` beside the configuration file, or set `bios.even` and `bios.odd` to their local paths. Release packages omit the Award firmware. 
-
-U27 supplies even bytes and U47 supplies odd bytes. The 286 fetches `EA 5B E0 00 F0` at physical address `FFFFF0h` and jumps to `F000:E05B` in the low BIOS mapping.
-
+Launch `build/Release/atce` (`atce.exe` on Windows).
 
 ```sh
 atce --config atce.example.toml --benchmark
 atce --floppy0 disk.img
 atce --bios firmware.bin
 ```
+
+## Benchmark
 
 `--benchmark` runs the motherboard headless up to the BIOS bootstrap interrupt (`INT 19h`). `--floppy0` mounts a raw image in drive A with write protection. `--bios` accepts a 16-byte to 64 KiB ROM with its reset entry 16 bytes from the end.
 
@@ -46,17 +43,29 @@ atce --config machines/at.toml --benchmark
 
 Both the GUI and benchmark use the same settings. Without `--config`, ATCE searches for `atce.toml` in the working directory and then in the SDL application directory. It repeats that search for `atce.default.toml` if no user configuration exists. The example loads a user-supplied AT BIOS from `roms/system.bin`. Paths inside TOML are relative to the configuration file. The `--bios` and `--floppy0` switches override their respective file paths for one run and resolve relative to the working directory.
 
-| Setting | Meaning |
-| --- | --- |
-| `bios.path` | System BIOS image, 16 bytes through 64 KiB.|
-| `bios.even`, `bios.odd` | Two equal-length chip dumps at an even base. Each chip is mapped to its own bus lane at both BIOS addresses. |
-| `bios.address` | Physical base of the system BIOS. Defaults to 1 MiB minus the image size, with mirroring at the end of the address space for the RESET vector.
-| `[[rom]]` | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. Each chip starts at the first address of its parity at or above the base, then advances by two. Overlap is checked independently for each lane. |
-| `storage.floppy0` | Optional raw floppy image for drive A, mounted write-protected. |
-| `storage.nvram` | Backing filename reserved for the future CMOS device. |
-| `storage.primary_vhd`, `storage.secondary_vhd` | Image filenames reserved for the future hard-disk controller. |
+| Setting                                        | Meaning                                                                                                                                                                                                                                                                                        |
+|------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `bios.path`                                    | System BIOS image, 16 bytes through 64 KiB.                                                                                                                                                                                                                                                    |
+| `bios.even`, `bios.odd`                        | Two equal-length chip dumps at an even base. Each chip is mapped to its own bus lane at both BIOS addresses.                                                                                                                                                                                   |
+| `bios.address`                                 | Physical base of the system BIOS. Defaults to 1 MiB minus the image size, with mirroring at the end of the address space for the RESET vector.                                                                                                                                                 
+| `[[rom]]`                                      | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. Each chip starts at the first address of its parity at or above the base, then advances by two. Overlap is checked independently for each lane. |
+| `storage.floppy0`                              | Optional raw floppy image for drive A, mounted write-protected.                                                                                                                                                                                                                                |
+| `storage.nvram`                                | Optional raw 64-byte RTC/CMOS image. The default configuration uses `state/at.nvram`.                                                                                                                                                                                                          |
+| `storage.primary_vhd`, `storage.secondary_vhd` | Image filenames reserved for the future hard-disk controller.                                                                                                                                                                                                                                  |
 
-The NVRAM and VHD files can be named before they exist.
+ATCE creates a missing CMOS image with the host's local date and time and empty BIOS configuration RAM.
+Guest writes are saved to the image. On startup the clock is advanced by the time since the image was last written,
+using its modification timestamp.
+
+## ROMs
+
+The [default configuration](atce.default.toml) uses the [Award 3.03GS BIOS](https://minuszerodegrees.net/bios/bios.htm).
+Put both ROM files in `roms/`, relative to the configuration file, or set `bios.even` and `bios.odd` to their local
+paths.
+No copyrighted ROMs are included in the repository or ATCE release distributions.
+
+On the 5170, ROM socket `U27` supplies even bytes and socket `U47` supplies odd bytes. The 286's reset vector at
+physical address `FFFFF0h` usually is a far jump to the start of the BIOS at `F000:E05B` in the low BIOS mapping.
 
 ## 80286 SingleStepTests
 
@@ -77,7 +86,8 @@ atce run-tests --test-path /path/to/80286/v1_real_mode --opcode-start 90 --opcod
 
 ## 80c286 Microcode Disassembly
 
-Despite having a working microcode-based emulator, the 80286 microcode has not been fully decoded. Consider contributing to the effort to fully understand the 80286's various microcode fields.
+Despite now having a working microcode-based emulator, the 80286 microcode has not been fully decoded. Consider
+contributing to the effort to fully understand the 80286's various microcode fields.
 [80286 Microcode Disassembly](https://github.com/dbalsom/x86_microcode/tree/main/80286)
 
 ## Special Thanks

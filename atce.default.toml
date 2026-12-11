@@ -3,3 +3,6 @@
 # The 64 KiB pair maps at 0x0F0000 and 0xFF0000.
 even = 'roms/BIOS_5170_20OCT87_U27_AWARD_3.03GS_27256.BIN'
 odd  = 'roms/BIOS_5170_20OCT87_U47_AWARD_3.03GS_27256.BIN'
+
+[storage]
+nvram = 'state/at.nvram'

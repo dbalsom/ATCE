@@ -29,7 +29,9 @@ path = 'roms/system.bin'
 # Optional raw floppy image in drive A, mounted write-protected.
 # floppy0 = 'disks/boot.img'
 
-# Paths reserved for the future CMOS and hard-disk devices.
+# Optional 64-byte RTC/CMOS image. Created on first use.
 # nvram = 'state/at.nvram'
+
+# Paths reserved for the future hard-disk devices.
 # primary_vhd = 'disks/system.vhd'
 # secondary_vhd = 'disks/data.vhd'

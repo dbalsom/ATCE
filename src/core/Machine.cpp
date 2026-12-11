@@ -53,6 +53,7 @@ Machine::Machine(CpuSelection, MachineConfig config) : config_(std::move(config)
     if (!config_.floppy0.empty()) {
         bus_.fdc()->loadDisk(0, readImage(config_.floppy0, std::numeric_limits<size_t>::max()), true);
     }
+    bus_.rtc().attachBackingFile(config_.nvram);
 }
 
 void Machine::resetCpu() {

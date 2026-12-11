@@ -241,7 +241,7 @@ static void ioPortDecoding() {
     require(read(0x0140) == 0xff && read(0x0240) == 0xff, "A8 or A9 high deselects the planar");
 
     write(0xfc3f, 0x5a);
-    require(read(0x0021) == 0x5a, "master PIC ignores A1-A4 and A10-A15");
+    require(read(0x0021) == 0x5a, "primary PIC ignores A1-A4 and A10-A15");
     write(0x0491, 0x37);
     require(read(0x0081) == 0x37, "DMA channel 2 page register mirrors at 0491h");
     bus.writeMemoryByte(0x84, 0x23);
@@ -260,6 +260,43 @@ static void ioPortDecoding() {
     require(read(0x03d5) == 0x52 && read(0x03c5) == 0xff, "the EGA port range does not select CGA");
     require(read(0x03f4) != 0xff && read(0x03e4) == 0xff && read(0x03fc) == 0xff &&
             read(0x07f4) == 0xff, "only the primary diskette range selects the FDC");
+}
+
+static void picCascade() {
+    Bus bus;
+    bus.reset();
+    auto out = [&](unsigned port, uint8_t data) {
+        bus.startAccess(port, BusStatus::IoWrite);
+        bus.write(data);
+    };
+    auto acknowledge = [&] {
+        bus.startAccess(0, BusStatus::InterruptAcknowledge);
+        bus.read();
+        return bus.read();
+    };
+
+    out(0x20, 0x11);
+    out(0xa0, 0x11);
+    out(0x21, 0x08);
+    out(0xa1, 0x70);
+    out(0x21, 4);
+    out(0xa1, 2);
+    out(0x21, 1);
+    out(0xa1, 1);
+    out(0x21, 0xfb); // Enable the cascade on primary IRQ2.
+    out(0xa1, 0xf7); // Enable IRQ11 and mask IRQ12.
+
+    bus.setIRQLine(12, true);
+    require(!bus.interruptPending(), "masked IRQ12 leaves the cascade low");
+    bus.setIRQLine(11, true);
+    require(bus.interruptPending() && acknowledge() == 0x73, "IRQ11 immediately supplies its secondary vector");
+    bus.setIRQLine(11, false);
+    out(0xa1, 0xe7);
+    require(!bus.interruptPending(), "IRQ12 waits while IRQ11 is in service");
+    out(0xa0, 0x20);
+    require((bus.getIRQLines() & 4) && !bus.interruptPending(), "secondary EOI raises IRQ2 for pending IRQ12");
+    out(0x20, 0x20);
+    require(bus.interruptPending() && acknowledge() == 0x74, "primary EOI admits the next cascaded interrupt");
 }
 
 static void wordIo() {
@@ -507,6 +544,7 @@ int main() {
     nativeMemory();
     isaMemory();
     ioPortDecoding();
+    picCascade();
     wordIo();
     resetAndDma();
     cgaDmaTiming();

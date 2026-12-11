@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #include "Machine.h"
+#include "TemporaryFilePath.h"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -17,6 +18,35 @@ void writeFile(const fs::path& path, std::string_view bytes) {
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+void checkTemporaryFilePaths(const fs::path& root) {
+    const auto destination = root / "snapshot";
+    writeFile(destination, "original");
+    fs::path firstDirectory;
+    fs::path secondDirectory;
+
+    {
+        const xtce::TemporaryFilePath first(destination);
+        const xtce::TemporaryFilePath second(destination);
+        firstDirectory = first.path().parent_path();
+        secondDirectory = second.path().parent_path();
+        check(firstDirectory != secondDirectory, "overlapping reservations use separate directories");
+        writeFile(first.path(), "first");
+        writeFile(second.path(), "second");
+    }
+
+    check(!fs::exists(firstDirectory) && !fs::exists(secondDirectory), "discard abandoned temporary files");
+    check(fs::file_size(destination) == 8, "abandoning a save preserves the destination");
+
+    writeFile(firstDirectory, "occupied");
+    {
+        const xtce::TemporaryFilePath retry(destination);
+        writeFile(retry.path(), "new");
+        fs::rename(retry.path(), destination);
+    }
+    check(fs::file_size(firstDirectory) == 8, "preserve the file occupying the first candidate");
+    check(fs::file_size(destination) == 3, "replace the destination after a collision");
 }
 
 struct Workspace {
@@ -48,14 +78,19 @@ void expectFailure(auto action, std::string_view message) {
 int main() {
     try {
         Workspace workspace;
+        checkTemporaryFilePaths(workspace.root);
         const fs::path app = workspace.root / "app";
         check(loadMachineConfig({}, app).floppy0.empty(), "defaults without any TOML");
+
         writeFile(app / "atce.default.toml", "[storage]\nnvram='shipped.nvr'\n");
         check(loadMachineConfig({}, app).nvram == app / "shipped.nvr", "discover shipped default");
+
         writeFile("atce.default.toml", "[storage]\nnvram='source.nvr'\n");
         check(loadMachineConfig({}, app).nvram == workspace.root / "source.nvr", "discover source default");
+
         writeFile(app / "atce.toml", "[storage]\nnvram='app.nvr'\n");
         check(loadMachineConfig({}, app).nvram == app / "app.nvr", "discover application configuration");
+
         writeFile("atce.toml", "[storage]\nnvram='cwd.nvr'\n");
         check(loadMachineConfig({}, app).nvram == workspace.root / "cwd.nvr", "working directory takes precedence");
 
@@ -77,7 +112,7 @@ path = 'option.bin'
 address = 0x123456
 [storage]
 floppy0 = 'floppy.img'
-nvram = 'future.nvr'
+nvram = 'state/at.nvr'
 primary_vhd = 'disk0.vhd'
 secondary_vhd = 'disk1.vhd'
 )");
@@ -88,16 +123,80 @@ secondary_vhd = 'disk1.vhd'
               "configured BIOS base and reset alias");
         check(bus.fdc()->hasDisk(0) && bus.fdc()->isWriteProtected(0), "configured floppy mounted read-only");
         const auto& stored = machine.configuration();
-        check(stored.nvram == app / "future.nvr" && stored.primary_vhd == app / "disk0.vhd" &&
-              stored.secondary_vhd == app / "disk1.vhd", "retain future device paths");
-        check(!fs::exists(stored.nvram) && !fs::exists(stored.primary_vhd) && !fs::exists(stored.secondary_vhd),
-              "reserved file paths have no side effects");
+        check(stored.nvram == app / "state/at.nvr" && fs::file_size(stored.nvram) == 64,
+              "create a 64-byte CMOS image relative to the config");
+        check(!fs::exists(stored.primary_vhd) && !fs::exists(stored.secondary_vhd),
+              "reserved hard-disk paths have no side effects");
+
+        bus.startAccess(0x047e, BusStatus::IoWrite);
+        bus.write(0xff); // NMI mask and unused address bit set, select CMOS byte 3Fh.
+        bus.startAccess(0x047f, BusStatus::IoWrite);
+        bus.write(0x56);
         bus.writeMemoryByte(0x123456, 0);
         bus.writeMemoryByte(0x123455, 0x55);
+
         check(bus.peek(0x123456) == 0xb8 && bus.peek(0x123455) == 0x55, "read-only ROM at byte-granular base");
+
         machine.resetMachine();
+        bus.startAccess(0x70, BusStatus::IoWrite);
+        bus.write(0x3f);
+        bus.startAccess(0x71, BusStatus::IoRead);
+
+        check(bus.read() == 0x56, "CMOS byte survives motherboard reset");
+        {
+            Machine reopened({}, config);
+            auto& other = *reopened.getBus();
+            other.startAccess(0x70, BusStatus::IoWrite);
+            other.write(0x3f);
+            other.startAccess(0x71, BusStatus::IoRead);
+            check(other.read() == 0x56, "configured machine loads saved CMOS");
+        }
+
+        writeFile(app / "bad.nvr", "short");
+
+        auto invalid_nvram = config;
+        invalid_nvram.nvram = app / "bad.nvr";
+
+        expectFailure([&]{ Machine rejected({}, invalid_nvram); }, "64-byte CMOS image");
+
+        check(fs::file_size(invalid_nvram.nvram) == 5, "preserve a malformed CMOS image");
+
+        // Start at 23:59:58 on February 28 in a raw BCD image written two days ago.
+        std::string snapshot(64, '\0');
+        snapshot[0] = '\x58';
+        snapshot[2] = '\x59';
+        snapshot[4] = '\x23';
+        snapshot[6] = 4;
+        snapshot[7] = '\x28';
+        snapshot[8] = 2;
+        snapshot[9] = '\x24';
+        snapshot[0x0a] = '\x26';
+        snapshot[0x0b] = 2;
+        snapshot[0x3e] = '\x42';
+
+        const auto saved = app / "offline.nvr";
+        writeFile(saved, snapshot);
+
+        fs::last_write_time(saved, fs::file_time_type::clock::now() - std::chrono::hours(48) -
+                                   std::chrono::seconds(8));
+        {
+            RTC reopened;
+            reopened.attachBackingFile(saved);
+            reopened.select(7);
+            check(reopened.read() == 2, "battery clock counts leap day while powered off");
+            reopened.select(8);
+            check(reopened.read() == 3, "offline calendar crosses into March");
+            reopened.select(0x3e);
+            check(reopened.read() == 0x42, "offline update preserves configuration RAM");
+        }
+        std::ifstream saved_clock(saved, std::ios::binary);
+        saved_clock.seekg(7);
+
+        check(saved_clock.get() == 2 && saved_clock.get() == 3, "shutdown checkpoints the advanced calendar");
+
         machine.run();
         machine.run_for(3000);
+
         check(machine.cpuState().regs[0] == 0x1234 && bus.fdc()->hasDisk(0), "reset retains ROMs and floppy");
 
         std::string even, odd;
@@ -105,9 +204,11 @@ secondary_vhd = 'disk1.vhd'
             even += bios[i];
             odd += bios[i + 1];
         }
+
         writeFile(app / "even.bin", even);
         writeFile(app / "odd.bin", odd);
         writeFile(app / "split.toml", "[bios]\neven='even.bin'\nodd='odd.bin'\n");
+
         const auto split = loadMachineConfig(app / "split.toml", {});
         {
             Machine paired({}, split);
@@ -116,6 +217,7 @@ secondary_vhd = 'disk1.vhd'
                       paired.peekPhysical(0x0ffff0 + i) == static_cast<uint8_t>(bios[i]), "interleaved BIOS bytes");
             }
         }
+
         writeFile(app / "odd.bin", "short");
         expectFailure([&]{ Machine rejected({}, split); }, "same number of bytes");
 
@@ -136,31 +238,47 @@ even = 'low.bin'
             Machine sockets({}, loadMachineConfig(app / "sockets.toml", {}));
             auto& board = *sockets.getBus();
             board.startAccess(0xc8002, BusStatus::InstructionFetch, 2);
+
             check(board.ready() && !board.dataBus().bhe_n &&
                   board.readTransfer(0xc8002, 2, BusStatus::InstructionFetch) == 0xb22b,
                   "opposite ROM sockets serve one native word fetch");
+
             check(board.peek(0xc8004) == 0x3c && board.peek(0xc8005) == 0xff,
                   "shorter odd ROM ends independently on open bus");
+
             board.startAccess(0xc8004, BusStatus::MemoryRead, 2);
+
             check(board.ready() && board.readTransfer(0xc8004, 2, BusStatus::MemoryRead) == 0xff3c,
                   "one populated AT socket still responds in one native word cycle");
+
             board.startAccess(0x123458, BusStatus::MemoryWrite, 2);
             board.writeTransfer(0x123458, 0x6789, 2, BusStatus::MemoryWrite);
+
             check(board.peek(0x123457) == 0 && board.peek(0x123458) == 0x1a && board.peek(0x123459) == 0x67,
                   "word writes protect only the populated ROM lane");
+
             expectFailure([&] { board.memory().mountRomChips(0xc8004, {{{0x42}, {0x99}}}); }, "overlaps");
             check(board.peek(0xc8005) == 0xff, "rejected mapping leaves both sockets intact");
+
             board.memory().mountRomChips(0xc9000, {{{}, {0x42}}});
+
             expectFailure([&] { board.memory().mountRomChips(0xc9000, {{{0xa5}, {0x55}}}); }, "overlaps");
             check(!board.isRom(0xc9000) && board.peek(0xc9001) == 0x42, "second socket collision rolls back first");
             expectFailure([&] { board.memory().mountRomChips(0xffffff, {{{1}, {}}}); }, "24-bit ROM range");
+
             board.writeMemoryByte(0x204, 0x38);
             board.writeMemoryByte(0x205, 0xc2);
+
             const auto dump = board.memory().conventionalRamImage();
             check(dump[0x204] == 0x38 && dump[0x205] == 0xc2, "RAM dump preserves physical byte order");
+
             std::vector<uint8_t> odd_length(17);
-            for (unsigned i = 0; i < odd_length.size(); ++i) { odd_length[i] = uint8_t(i + 1); }
+            for (unsigned i = 0; i < odd_length.size(); ++i) {
+                odd_length[i] = uint8_t(i + 1);
+            }
+
             board.loadBios(odd_length, 0xe0000);
+
             for (unsigned i = 0; i < odd_length.size(); ++i) {
                 check(board.peek(0xe0000 + i) == i + 1 && board.peek(0xffffef + i) == i + 1,
                       "linear BIOS keeps byte order across opposite-parity aliases");
@@ -170,20 +288,28 @@ even = 'low.bin'
         auto bad = config;
         bad.roms[1].address = 0xc8002;
         expectFailure([&]{ Machine rejected({}, bad); }, "overlaps ROM");
+
         bad.roms[1].address = 0xfffffe;
         expectFailure([&]{ Machine rejected({}, bad); }, "24-bit ROM range");
+
         bad.roms[1].address = 0xe0000;
         expectFailure([&]{ Machine rejected({}, bad); }, "overlaps the BIOS");
+
         writeFile("bad.toml", "[[rom]]\npath = 'missing-address'\n");
         expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "requires an address");
+
         writeFile("bad.toml", "[bios]\naddress = -1\n");
         expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "0xFFFFFF");
+
         writeFile("bad.toml", "[bios]\neven='one.bin'\n");
         expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "both bios.even and bios.odd");
+
         writeFile("bad.toml", "[storage]\nfloppy0 = false\n");
         expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "floppy0");
+
         writeFile("bad.toml", "[storage]\nsecond_vhd = 'typo'\n");
         expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "unknown key");
+
         writeFile("bad.toml", "[storage\n");
         expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "bad.toml:1:");
         expectFailure([&]{ loadMachineConfig("absent.toml", app); }, "cannot open configuration file");

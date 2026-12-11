@@ -20,6 +20,7 @@
 #include "Pic.h"
 #include "Pit.h"
 #include "Ppi.h"
+#include "Rtc.h"
 
 #define CGA_ADDRESS 0xB8000
 // The 32 KiB CPU aperture mirrors CGA's 16 KiB VRAM (address bit 14 is ignored).
@@ -65,6 +66,7 @@ public:
     // Device accessors
     CGA* cga() { return &cga_; }
     PIC* pic() { return &pic_; }
+    RTC& rtc() { return rtc_; }
     PIT* pit() { return &pit_; }
     PPI* ppi() { return &ppi_; }
     FDC* fdc() { return &fdc_; }
@@ -102,6 +104,8 @@ public:
         dmac_.reset();
         std::ranges::fill(dma_pages_, 0);
         pic_.reset();
+        secondary_pic_.reset();
+        rtc_.reset();
         pit_.reset();
         ppi_.reset();
         fdc_.reset();
@@ -173,6 +177,13 @@ public:
 
     void tick() {
         _ticks++;
+        // One bus clock spans three 14.31818 MHz crystal periods.
+        rtc_clock_ += 3 * 32768;
+        if (rtc_clock_ >= 14318180) {
+            rtc_clock_ -= 14318180;
+            rtc_.tick();
+            setIRQLine(8, rtc_.interruptPending());
+        }
         cga_.tick3();
         pit_phase_++;
 
@@ -212,9 +223,7 @@ public:
 
         // Award BIOS checks controller busy too fast forthe slow tick (27µs)
         kb_.tick();
-        if (kb_.interruptPending() != bool(pic_.getIRQLines() & 2)) {
-            pic_.setIRQLine(1, kb_.interruptPending());
-        }
+        setIRQLine(1, kb_.interruptPending());
 
         if ((_ticks & 0x3FFF) == 0) {
             // Tick the FDC. The FDC needs to be ticked to simulate operational delays.
@@ -422,6 +431,15 @@ public:
                 break;
             case 0x70:
                 nmi_masked_ = (data & 0x80) != 0;
+                rtc_.select(data);
+                break;
+            case 0x71:
+                rtc_.write(data);
+                setIRQLine(8, rtc_.interruptPending());
+                break;
+            case 0xa0:
+                secondary_pic_.write(address_ & 1, data);
+                updatePicCascade();
                 break;
             case 0x81:
                 xtce::log::debug() << std::format("Write to DMA page register 2: {:02X}\n", data);
@@ -451,7 +469,8 @@ public:
     uint8_t read() {
         if (bus_status_ == BusStatus::InterruptAcknowledge) {
             // Interrupt acknowledge
-            const auto i = pic_.interruptAcknowledge();
+            const auto i = pic_.interruptAcknowledge(&secondary_pic_);
+            updatePicCascade();
             if (i != 0xFF && i != 0x08) {
                 xtce::log::trace() << "Interrupt acknowledge: vector " << std::hex << static_cast<int>(i) << std::dec
                                    << "\n"
@@ -481,6 +500,18 @@ public:
                     }
                 case 0x64:
                     return kb_.status();
+                case 0x71:
+                    {
+                        const auto value = rtc_.read();
+                        setIRQLine(8, rtc_.interruptPending());
+                        return value;
+                    }
+                case 0xa0:
+                    {
+                        const auto value = secondary_pic_.read(address_ & 1);
+                        updatePicCascade();
+                        return value;
+                    }
                 case 0x81:
                     return dma_pages_[2];
                 case 0x82:
@@ -499,6 +530,21 @@ public:
         }
 
         return peek(address_);
+    }
+
+    // Device IRQs 8-15 connect to inputs 0-7 of the secondary PIC.
+    void setIRQLine(unsigned irq, bool asserted) {
+        assert(irq < 16);
+        auto& controller = irq < 8 ? pic_ : secondary_pic_;
+        const unsigned input = irq & 7;
+        if (asserted == bool(controller.getIRQLines() & (1u << input))) {
+            return;
+        }
+
+        controller.setIRQLine(input, asserted);
+        if (irq >= 8) {
+            updatePicCascade();
+        }
     }
 
     bool interruptPending() { return pic_.interruptPending(); }
@@ -551,6 +597,14 @@ public:
     [[nodiscard]] uint8_t getCGA() const { return cga_.masterClockPhase() >> 2; }
 
 private:
+    void updatePicCascade() {
+        // The secondary PIC's INT output drives IRQ2 on the primary PIC.
+        const bool asserted = secondary_pic_.interruptPending();
+        if (asserted != bool(pic_.getIRQLines() & 4)) {
+            pic_.setIRQLine(2, asserted);
+        }
+    }
+
     enum class ConversionPhase
     {
         Idle,
@@ -568,7 +622,7 @@ private:
                 case 0x00:
                     return 0x00; // DMA controller 1 uses A0-A3.
                 case 0x20:
-                    return 0x20; // Master PIC uses A0.
+                    return 0x20; // Primary PIC uses A0.
                 case 0x40:
                     return 0x40; // PIT uses A0-A1.
                 case 0x60:
@@ -579,6 +633,8 @@ private:
                     return 0x60 | (port & 4);
                 case 0x80:
                     return 0x80 | (port & 0x0f); // LS612 register select uses A0-A3.
+                case 0xa0:
+                    return 0xa0; // Secondary PIC uses A0.
             }
         }
 
@@ -760,6 +816,9 @@ private:
     bool conversion_write_valid_ = false;
     DMAC dmac_;
     PIC pic_;
+    PIC secondary_pic_;
+    RTC rtc_;
+    unsigned rtc_clock_ = 0;
     PIT pit_;
     PPI ppi_;
     CGA cga_;
