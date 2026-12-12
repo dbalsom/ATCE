@@ -376,6 +376,28 @@ static void writeDmaRegister(Bus& bus, const uint16_t port, const uint16_t value
     writePort(bus, port, static_cast<uint8_t>(value >> 8));
 }
 
+static void systemControlPortB() {
+    Bus bus;
+    bus.reset();
+    const auto status = readPort(bus, 0x61) & 0xf0;
+    writePort(bus, 0x61, 0xff);
+    require(readPort(bus, 0x61) == (status | 0x0f), "port 61h only latches the four control bits");
+    writePort(bus, 0x046f, 0);
+    require(readPort(bus, 0x61) == status, "clearing port B through a mirror preserves hardware status");
+
+    writePort(bus, 0x43, 0xb0); // Channel 2, mode 0, low and high count bytes.
+    writePort(bus, 0x42, 4);
+    writePort(bus, 0x42, 0);
+    writePort(bus, 0x61, 2); // Enable the speaker with the timer gate closed.
+    ticks(bus, 48);
+    require(!(readPort(bus, 0x61) & 0x20) && !bus.speakerLevel(), "channel 2 waits for the port B gate");
+    writePort(bus, 0x61, 3);
+    ticks(bus, 48);
+    require((readPort(bus, 0x61) & 0x20) && bus.speakerLevel(), "PIT OUT2 drives bit 5 and the enabled speaker");
+    writePort(bus, 0x61, 1);
+    require((readPort(bus, 0x61) & 0x20) && !bus.speakerLevel(), "muting the speaker leaves OUT2 readable");
+}
+
 static void dmaPageRegisters() {
     Bus bus;
     bus.reset();
@@ -501,6 +523,7 @@ static void refreshWithDmaMasked() {
     writePort(bus, 0x43, 0x54); // PIT channel 1, low byte, rate generator.
     writePort(bus, 0x41, 18);
     writePort(bus, 0x8f, 0xab);
+    const auto initial = readPort(bus, 0x61) & 0x10;
     unsigned rows = 0;
     for (unsigned clock = 0; clock < 30000 && rows < 257; ++clock) {
         bus.tick();
@@ -511,6 +534,15 @@ static void refreshWithDmaMasked() {
         }
     }
     require(rows == 257, "PIT channel 1 issues refresh cycles with both DMA controllers masked");
+    for (unsigned poll = 0; poll < 25; ++poll) {
+        ticks(bus, 8); // Allow the port read to finish before issuing another.
+        if ((readPort(bus, 0x61) & 0x10) != initial) {
+            require(bus.dmac()->getRequestLines() == 0 && bus.dmac()->getAddress(0) == 0,
+                    "refresh leaves ISA channel 0 available");
+            return;
+        }
+    }
+    require(false, "AT refresh toggles port 61h even when both DMA controllers are masked");
 }
 
 static void resetAndDma() {
@@ -689,6 +721,7 @@ static void keyboardController() {
 
 int main() {
     keyboardController();
+    systemControlPortB();
     {
         Bus bus;
         for (unsigned port : {0x0300u, 0x0301u, 0x0700u, 0xff00u, 0x0080u}) {

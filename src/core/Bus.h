@@ -20,7 +20,6 @@
 #include "Keyboard.h"
 #include "Pic.h"
 #include "Pit.h"
-#include "Ppi.h"
 #include "Rtc.h"
 
 #define CGA_ADDRESS 0xB8000
@@ -59,7 +58,6 @@ public:
     Bus() {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
-        pit_.setGate(2, true);
         // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.
         fdc_.attachDMAC(&dmac_);
         fdc_.attachPIC(&pic_);
@@ -78,7 +76,6 @@ public:
     PIC* pic() { return &pic_; }
     RTC& rtc() { return rtc_; }
     PIT* pit() { return &pit_; }
-    PPI* ppi() { return &ppi_; }
     FDC* fdc() { return &fdc_; }
     DMAC* dmac() { return &dmac_; }
     DMAC* secondaryDmac() { return &secondary_dmac_; }
@@ -134,7 +131,9 @@ public:
         secondary_pic_.reset();
         rtc_.reset();
         pit_.reset();
-        ppi_.reset();
+        system_control_b_ = kDisableParityCheck | kDisableChannelCheck;
+        pit_.setGate(2, false);
+        last_counter2_output_ = pit_.getOutput(2);
         fdc_.reset();
         kb_.reset();
         cga_.reset();
@@ -143,13 +142,8 @@ public:
         last_counter1_output_ = true;
         refresh_pending_ = false;
         servicing_refresh_ = false;
+        refresh_toggle_ = false;
         refresh_row_ = 0;
-        counter2_output_ = false;
-        counter2_gate_ = false;
-        speaker_mask_ = false;
-        speaker_output_ = false;
-        next_speaker_output_ = false;
-        speaker_cycle_ = 0;
         address_ = 0;
         bus_status_ = BusStatus::Passive;
         cycle_ = 0;
@@ -168,14 +162,15 @@ public:
     void stubInit() {
         pic_.stubInit();
         pit_.stubInit();
+        pit_.setGate(2, system_control_b_ & kTimer2Gate);
+        updateSpeaker();
         pit_phase_ = 2;
         last_counter0_output_ = true;
     }
 
     void setSpeakerCallback(PcSpeakerCallback callback) { speaker_callback_ = std::move(callback); }
 
-    // Use the same cached level supplied to the speaker callback.
-    [[nodiscard]] bool speakerLevel() const { return counter2_output_ && speaker_mask_; }
+    [[nodiscard]] bool speakerLevel() const { return pit_.getOutput(2) && (system_control_b_ & kSpeakerEnable); }
 
     void startAccess(const uint32_t address, const BusStatus bus_status, const unsigned width = 1) {
         if (width != 1 && (width != 2 || (address & 1))) {
@@ -234,22 +229,7 @@ public:
             }
             last_counter1_output_ = counter1Output;
 
-            bool counter2Output = pit_.getOutput(2);
-            if (counter2_output_ != counter2Output) {
-                counter2_output_ = counter2Output;
-                setSpeakerOutput();
-                ppi_.setC(5, counter2Output);
-                updatePPI();
-            }
-        }
-
-        if (speaker_cycle_ != 0) {
-            --speaker_cycle_;
-            if (speaker_cycle_ == 0) {
-                speaker_output_ = next_speaker_output_;
-                ppi_.setC(4, speaker_output_);
-                updatePPI();
-            }
+            updateSpeaker();
         }
 
         // Award BIOS checks controller busy too fast forthe slow tick (27µs)
@@ -324,7 +304,9 @@ public:
                 dma_state_ = s2;
                 break;
             case s2:
-                if (!servicing_refresh_) {
+                if (servicing_refresh_) {
+                    refresh_toggle_ = !refresh_toggle_;
+                } else {
                     serviceDmaTransfer();
                 }
 
@@ -435,13 +417,13 @@ public:
                 break;
             case 0x40:
                 pit_.write(address_ & 3, data);
+                updateSpeaker();
                 break;
             case 0x60:
                 kb_.write(false, data);
                 break;
             case 0x61:
-                ppi_.write(1, data);
-                updatePPI();
+                writeSystemControlPortB(data);
                 break;
             case 0x64:
                 kb_.write(true, data);
@@ -503,11 +485,7 @@ public:
                         return data;
                     }
                 case 0x61:
-                    {
-                        const auto data = ppi_.read(1);
-                        updatePPI();
-                        return data;
-                    }
+                    return readSystemControlPortB();
                 case 0x64:
                     return kb_.status();
                 case 0x71:
@@ -554,7 +532,8 @@ public:
     bool interruptPending() { return pic_.interruptPending(); }
 
     [[nodiscard]] int pitBits() const {
-        return (pit_phase_ == 1 || pit_phase_ == 2 ? 1 : 0) + (counter2_gate_ ? 2 : 0) + (pit_.getOutput(2) ? 4 : 0);
+        return (pit_phase_ == 1 || pit_phase_ == 2 ? 1 : 0) | ((system_control_b_ & kTimer2Gate) ? 2 : 0) |
+               (pit_.getOutput(2) ? 4 : 0);
     }
 
     void setPassiveOrHalt(const bool v) { passive_or_halt_ = v; }
@@ -754,48 +733,33 @@ private:
             (dma_state_ == s1 || dma_state_ == s2 || dma_state_ == s3 || dma_state_ == sWait);
     }
 
-    void setSpeakerOutput() {
-        const bool o = !(counter2_output_ && speaker_mask_);
+    // AT system control port B (61h). Only bits 0-3 are writable.
+    static constexpr uint8_t kTimer2Gate = 0x01;
+    static constexpr uint8_t kSpeakerEnable = 0x02;
+    static constexpr uint8_t kDisableParityCheck = 0x04;
+    static constexpr uint8_t kDisableChannelCheck = 0x08;
+    static constexpr uint8_t kRefreshDetect = 0x10;
+    static constexpr uint8_t kTimer2Output = 0x20;
 
-        const auto pit_ticks = pit_.getTicks();
-        // Headless execution may not attach an audio output callback.
-        if (speaker_callback_) {
-            speaker_callback_(pit_ticks, counter2_output_, speaker_mask_);
-        }
-
-        if (next_speaker_output_ != o) {
-            if (speaker_output_ == o) {
-                speaker_cycle_ = 0;
-            }
-            else {
-                speaker_cycle_ = o ? 3 : 2;
-            }
-            next_speaker_output_ = o;
-        }
+    [[nodiscard]] uint8_t readSystemControlPortB() const {
+        // Bits 6 and 7 stay clear while ISA channel check and RAM parity errors are inactive.
+        return system_control_b_ | (refresh_toggle_ ? kRefreshDetect : 0) | (pit_.getOutput(2) ? kTimer2Output : 0);
     }
 
-    void updatePPI() {
-        const bool speakerMask = ppi_.getB(1);
-        if (speakerMask != speaker_mask_) {
-            speaker_mask_ = speakerMask;
-            setSpeakerOutput();
-        }
-        counter2_gate_ = ppi_.getB(0);
-        pit_.setGate(2, counter2_gate_);
+    void writeSystemControlPortB(uint8_t data) {
+        const bool speakerEnableChanged = (data ^ system_control_b_) & kSpeakerEnable;
+        system_control_b_ = data & (kTimer2Gate | kSpeakerEnable | kDisableParityCheck | kDisableChannelCheck);
+        pit_.setGate(2, system_control_b_ & kTimer2Gate);
+        updateSpeaker(speakerEnableChanged);
+    }
 
-        if (!ppi_.getB(3)) {
-            // Present switches 1 to 4
-            ppi_.setC(0, (dip_switch1_ & 0x01) != 0);
-            ppi_.setC(1, (dip_switch1_ & 0x02) != 0);
-            ppi_.setC(2, (dip_switch1_ & 0x04) != 0);
-            ppi_.setC(3, (dip_switch1_ & 0x08) != 0);
-        }
-        else {
-            // Present switches 5 to 8
-            ppi_.setC(0, (dip_switch1_ & 0x10) != 0);
-            ppi_.setC(1, (dip_switch1_ & 0x20) != 0);
-            ppi_.setC(2, (dip_switch1_ & 0x40) != 0);
-            ppi_.setC(3, (dip_switch1_ & 0x80) != 0);
+    void updateSpeaker(bool enableChanged = false) {
+        const bool output = pit_.getOutput(2);
+        if (output != last_counter2_output_ || enableChanged) {
+            last_counter2_output_ = output;
+            if (speaker_callback_) {
+                speaker_callback_(pit_.getTicks(), output, system_control_b_ & kSpeakerEnable);
+            }
         }
     }
 
@@ -902,27 +866,22 @@ private:
     RTC rtc_;
     unsigned rtc_clock_ = 0;
     PIT pit_;
-    PPI ppi_;
     CGA cga_;
     FDC fdc_;
     Keyboard kb_;
-    uint8_t dip_switch1_{0b0110'1101};
+    uint8_t system_control_b_ = kDisableParityCheck | kDisableChannelCheck;
     int pit_phase_;
     bool last_counter0_output_;
-    bool last_irq6_{false};
     bool last_counter1_output_;
     bool refresh_pending_ = false;
     bool servicing_refresh_ = false;
+    bool refresh_toggle_ = false;
     uint8_t refresh_row_ = 0;
-    bool counter2_output_;
-    bool counter2_gate_;
-    bool speaker_mask_;
-    bool speaker_output_;
-    bool next_speaker_output_;
+    bool last_irq6_{false};
+    bool last_counter2_output_ = false;
     uint16_t dma_address_;
     int dma_cycles_;
     int dma_type_;
-    int speaker_cycle_;
     // Offsets from port 80h in the AT's 74LS612. The CPU can read and write all 16 slots.
     static constexpr std::array<unsigned, 4> kByteChannelPages{7, 3, 1, 2}; // Channels 0-3
     static constexpr std::array<unsigned, 3> kWordChannelPages{11, 9, 10};   // Channels 5-7
