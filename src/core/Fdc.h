@@ -19,6 +19,12 @@
 static constexpr uint16_t PORT_DOR = 2; // Digital Output Register (write)
 static constexpr uint16_t PORT_MSR = 4; // Main Status Register (read)
 static constexpr uint16_t PORT_DATA = 5; // Data Register (r/w)
+static constexpr uint16_t PORT_DIR = 7; // Digital Input Register (read)
+static constexpr uint16_t PORT_CCR = 7; // Data rate select (write)
+static constexpr uint8_t DIR_DISK_CHANGE = 0x80;
+static constexpr uint8_t CCR_RATE_MASK = 0x03;
+
+enum class DisketteRate : uint8_t { Kbps500, Kbps300, Kbps250, Reserved };
 
 // ------------------------------ MSR bitfields -------------------------------
 static constexpr uint8_t MSR_DRIVE0_BUSY = 0x01;
@@ -42,11 +48,14 @@ static constexpr uint8_t DOR_MOTOR3 = 0x80;
 // ---------------------------- Result registers ------------------------------
 static constexpr uint8_t ST0_IC_SHIFT = 6; // interrupt code
 static constexpr uint8_t ST0_HEAD_ADDRESS = 0x04;
+static constexpr uint8_t ST0_SEEK_END = 0x20;
 
-static constexpr uint8_t ST1_NO_DATA = 0x01;
+static constexpr uint8_t ST1_MISSING_ADDRESS_MARK = 0x01;
+static constexpr uint8_t ST1_NO_DATA = 0x04;
 static constexpr uint8_t ST1_NOT_WRITABLE = 0x02;
 static constexpr uint8_t ST1_DATA_ERROR = 0x20;
 static constexpr uint8_t ST2_BAD_CYL = 0x02;
+static constexpr uint8_t ST2_WRONG_CYLINDER = 0x10;
 static constexpr uint8_t ST3_TRACK0 = 0x10;
 static constexpr uint8_t ST3_HEAD = 0x04;
 static constexpr uint8_t ST3_READY = 0x20;
@@ -128,6 +137,7 @@ struct Drive
     bool motor_on = false;
     bool positioning = false;
     bool have_disk = false;
+    bool disk_changed = true;
     bool write_protected = false;
     std::vector<uint8_t> image;
 };
@@ -155,6 +165,7 @@ public:
             abortDataOp();
         }
         d.have_disk = !bytes.empty();
+        d.disk_changed = true;
         d.write_protected = writeProtected;
         inferGeometry(d);
         d.ready = d.have_disk;
@@ -175,6 +186,7 @@ public:
         auto& d = drives_[drv];
         d.image.clear();
         d.have_disk = false;
+        d.disk_changed = true;
         d.ready = false;
         d.write_protected = false;
         xtce::log::info() << std::format("FDC: Ejected disk from drive {}\n", drv);
@@ -205,6 +217,8 @@ public:
     uint8_t readIO(const uint16_t port) {
         // xtce::log::trace() << "FDC: Read from port " << std::hex << port << std::dec << "\n";
         switch (port) {
+            case PORT_DIR:
+                return drives_[dor_ & DOR_DRIVE_SEL_MASK].disk_changed ? DIR_DISK_CHANGE : 0;
             case PORT_DOR:
                 // DOR is write-only
                 return 0xFF;
@@ -229,6 +243,9 @@ public:
     void writeIO(const uint16_t port, const uint8_t val) {
         // xtce::log::trace() << std::format("FDC: Write to port: {:0X} value: {:02X}", port, val) << std::endl;
         switch (port) {
+            case PORT_CCR:
+                data_rate_ = static_cast<DisketteRate>(val & CCR_RATE_MASK);
+                return;
             case PORT_DOR:
                 xtce::log::trace() << std::format("FDC: Write DOR: {:02X}", val) << std::endl;
                 return writeDOR(val);
@@ -283,12 +300,7 @@ public:
 
     //  * Signal End Of Process (Terminal Count) for channel 2.
     void dmaDeviceEOP() {
-
-        if (bytes_left_ > 0) {
-            xtce::log::warn() << std::format("FDC: DMA EOP signaled but {} bytes still left in operation!\n", bytes_left_);
-        }
-
-        // Complete immediately if we're mid-op
+        // The host may program DMA for fewer sectors than remain on this track.
         if (op_.kind == OpKind::ReadDMA || op_.kind == OpKind::WriteDMA || op_.kind == OpKind::FormatDMA) {
             finalizeDataOp(true);
         }
@@ -344,6 +356,7 @@ private:
 
     // Controller regs/state
     uint8_t dor_ = 0;
+    DisketteRate data_rate_ = DisketteRate::Kbps500;
     bool busy_ = false;
     bool mrq_ = false;
     bool dio_result_ = false; // result phase
@@ -370,7 +383,8 @@ private:
     uint8_t st0_{0};
     uint8_t st1_{0};
     uint8_t st2_{0};
-    uint8_t pcn_{0};
+    std::deque<std::array<uint8_t, 2>> seek_results_;
+    size_t next_reset_drive_ = 0;
     bool irq_pending_{false};
     bool resetting_{false};
 
@@ -394,15 +408,15 @@ private:
         if (pic_) {
             pic_->setIRQLine(6, false);
         }
-        st0_ = st1_ = st2_ = pcn_ = 0;
+        st0_ = st1_ = st2_ = 0;
+        seek_results_.clear();
+        next_reset_drive_ = 0;
 
         if (powerOn) {
             for (auto& d : drives_) {
                 d = Drive{};
             }
         }
-        // After reset, BIOS will issue Sense Interrupts
-        setSenseResult(InterruptCode::Polling, sel_, 0);
     }
 
     static void inferGeometry(Drive& d) {
@@ -474,6 +488,9 @@ private:
             return 0xFF;
         }
         const uint8_t v = fifo_out_.front();
+        if (irq_pending_) {
+            setIRQ(false);
+        }
         fifo_out_.pop_front();
         if (fifo_out_.empty()) {
             // mrq_ = false;
@@ -564,6 +581,7 @@ private:
                 expected_bytes_ = 6;
                 break;
             case OPC_READ_ID:
+                xtce::log::debug() << "FDC: Command READ ID\n";
                 cur_cmd_ = Command::ReadId;
                 expected_bytes_ = 2;
                 break;
@@ -574,11 +592,15 @@ private:
         }
     }
 
-    void setSenseResult(InterruptCode ic, uint8_t drv, uint8_t pcnVal) {
-        st0_ =
-            (static_cast<uint8_t>(ic) << ST0_IC_SHIFT) | ((drives_[drv].head & 1) ? ST0_HEAD_ADDRESS : 0) | (drv & 3);
-
-        pcn_ = pcnVal;
+    void finishPositioning(uint8_t drv, uint8_t cylinder, uint8_t head) {
+        auto& drive = drives_[drv];
+        if (drive.have_disk && drive.cylinder != cylinder) {
+            drive.disk_changed = false;
+        }
+        drive.cylinder = cylinder;
+        const auto status = static_cast<uint8_t>(ST0_SEEK_END | (head ? ST0_HEAD_ADDRESS : 0) | drv);
+        seek_results_.push_back({status, cylinder});
+        setIRQ(true);
     }
 
     void pushResult(const std::vector<uint8_t>& v) {
@@ -597,6 +619,9 @@ private:
         // I'm not sure if this is proper logic, but if there was an unacknowledged IRQ, not much we can do about it
         // now.
         setIRQ(false);
+        if (cur_cmd_ != Command::SenseInt) {
+            next_reset_drive_ = drives_.size();
+        }
         switch (cur_cmd_) {
             case Command::Specify:
                 handleSpecify();
@@ -626,8 +651,7 @@ private:
                 handleReadId();
                 break;
             default:
-                setSenseResult(InterruptCode::Invalid, sel_, drives_[sel_].cylinder);
-                pushResult({st0_, pcn_});
+                pushResult({static_cast<uint8_t>(InterruptCode::Invalid) << ST0_IC_SHIFT});
                 break;
         }
         cmd_in_.clear();
@@ -648,12 +672,19 @@ private:
     }
 
     void handleSenseInt() {
-        xtce::log::debug() << "FDC: Handling Sense Interrupt. Returning ST0=" << std::hex << static_cast<int>(st0_)
-                  << " PCN=" << static_cast<int>(pcn_) << std::dec << "\n";
-
-        setSenseResult(InterruptCode::Polling, sel_, drives_[sel_].cylinder);
-        setIRQ(false);
-        pushResult({st0_, pcn_});
+        if (!seek_results_.empty()) {
+            const auto [status, cylinder] = seek_results_.front();
+            seek_results_.pop_front();
+            pushResult({status, cylinder});
+        }
+        else if (next_reset_drive_ < drives_.size()) {
+            const auto drive = static_cast<uint8_t>(next_reset_drive_++);
+            const auto status = static_cast<uint8_t>((static_cast<uint8_t>(InterruptCode::Polling) << ST0_IC_SHIFT) | drive);
+            pushResult({status, drives_[drive].cylinder});
+        }
+        else {
+            pushResult({static_cast<uint8_t>(InterruptCode::Invalid) << ST0_IC_SHIFT});
+        }
     }
 
     void handleCheckDriveStatus() {
@@ -676,10 +707,8 @@ private:
     void handleCalibrate() {
         const uint8_t drv = (cmd_in_[1] & 3);
         sel_ = drv;
-        drives_[drv].cylinder = 0;
-        setSenseResult(InterruptCode::Normal, drv, 0);
+        finishPositioning(drv, 0, 0);
         xtce::log::debug() << "FDC: Calibrate drive " << static_cast<int>(drv) << " to cylinder 0, raising IRQ\n";
-        setIRQ(true);
         busy_ = false;
         mrq_ = true;
     }
@@ -697,18 +726,19 @@ private:
 
     void completeSeek() {
         auto& d = drives_[sel_];
-        d.cylinder = op_.C;
-        setSenseResult(InterruptCode::Normal, sel_, d.cylinder);
+        finishPositioning(sel_, op_.C, op_.H);
         xtce::log::debug() << "FDC: Seek complete on drive " << static_cast<int>(sel_) << " to cylinder "
                   << static_cast<int>(d.cylinder) << ", raising IRQ\n";
-        setIRQ(true);
         op_ = Op{};
         busy_ = false;
         mrq_ = true;
     }
 
     void completeReset() {
+        const auto output = dor_;
         reset();
+        dor_ = output;
+        sel_ = output & DOR_DRIVE_SEL_MASK;
         xtce::log::debug() << "FDC: Reset complete. Raising IRQ" << std::endl;
         setIRQ(true);
         op_ = Op{};
@@ -736,8 +766,8 @@ private:
             endError(C, H, S, N, false);
             return;
         }
-        if (H != headReq) {
-            /* tolerate */
+        if (!findDataTrack(d, headReq, C, H, S, N)) {
+            return;
         }
         const uint32_t bps = sectorSizeFromN(N);
         if (chsToOffset(d, C, H, S, bps) == SIZE_MAX) {
@@ -772,8 +802,8 @@ private:
             endError(C, H, S, N, true, true);
             return;
         }
-        if (H != headReq) {
-            /* tolerate */
+        if (!findDataTrack(d, headReq, C, H, S, N)) {
+            return;
         }
         const uint32_t bps = sectorSizeFromN(N);
         if (chsToOffset(d, C, H, S, bps) == SIZE_MAX) {
@@ -796,9 +826,54 @@ private:
             endError(d.cylinder, H, 1, N, true);
             return;
         }
+        if (!canReadAddressMark(d, H)) {
+            missingAddressMark(d.cylinder, H, 1, N);
+            return;
+        }
         // treat format as DMA write of one track worth of data
         const uint32_t bps = sectorSizeFromN(N);
-        startDma(OpKind::FormatDMA, d.cylinder, H, 1, N, d.max_sectors, bps);
+        startDma(OpKind::FormatDMA, mediaCylinder(d), H, 1, N, d.max_sectors, bps);
+    }
+
+    // The AT's 1.2 MB drive takes two head steps per track on 40-track media.
+    static uint8_t mediaCylinder(const Drive& drive) {
+        return drive.max_cylinders == 40 ? drive.cylinder / 2 : drive.cylinder;
+    }
+
+    bool canReadAddressMark(const Drive& drive, uint8_t head) const {
+        if (head >= drive.max_heads || mediaCylinder(drive) >= drive.max_cylinders) {
+            return false;
+        }
+        if (drive.max_cylinders == 40) {
+            return data_rate_ == DisketteRate::Kbps300 && (drive.cylinder % 2) == 0;
+        }
+        const auto rate = drive.max_sectors <= 9 ? DisketteRate::Kbps250 : DisketteRate::Kbps500;
+        return data_rate_ == rate;
+    }
+
+    void missingAddressMark(uint8_t cylinder, uint8_t head, uint8_t sector, uint8_t size) {
+        const auto status = static_cast<uint8_t>((static_cast<uint8_t>(InterruptCode::Abnormal) << ST0_IC_SHIFT) |
+                                                 (head ? ST0_HEAD_ADDRESS : 0) | sel_);
+        pushResult({status, ST1_MISSING_ADDRESS_MARK, 0, cylinder, head, sector, size});
+        setIRQ(true);
+    }
+
+    bool findDataTrack(const Drive& drive, uint8_t selectedHead, uint8_t cylinder,
+                         uint8_t head, uint8_t sector, uint8_t size) {
+        if (!canReadAddressMark(drive, selectedHead)) {
+            missingAddressMark(cylinder, selectedHead, sector, size);
+            return false;
+        }
+        const uint8_t track = mediaCylinder(drive);
+        if (cylinder == track && head == selectedHead) {
+            return true;
+        }
+        const auto status = static_cast<uint8_t>((static_cast<uint8_t>(InterruptCode::Abnormal) << ST0_IC_SHIFT) |
+                                                 (selectedHead ? ST0_HEAD_ADDRESS : 0) | sel_);
+        const uint8_t cylinderError = cylinder == track ? 0 : ST2_WRONG_CYLINDER;
+        pushResult({status, ST1_NO_DATA, cylinderError, track, selectedHead, sector, size});
+        setIRQ(true);
+        return false;
     }
 
     void handleReadId() {
@@ -807,17 +882,17 @@ private:
         uint8_t H = (DH >> 2) & 1;
         sel_ = drv;
         const auto& d = drives_[drv];
-        if (!d.have_disk || !d.ready || !d.motor_on) {
-            st0_ = (static_cast<uint8_t>(InterruptCode::Abnormal) << ST0_IC_SHIFT) | (drv & 3);
-            pushResult({st0_, 0, 0, 0, 0, 0, 2});
+        if (!d.have_disk || !d.ready || !d.motor_on || !canReadAddressMark(d, H)) {
+            missingAddressMark(0, H, 1, 2);
             return;
         }
-        uint8_t C = d.cylinder;
+        uint8_t C = mediaCylinder(d);
         uint8_t S = d.sector;
         uint8_t N = 2;
         st0_ = (static_cast<uint8_t>(InterruptCode::Normal) << ST0_IC_SHIFT) | (drv & 3) |
             ((H & 1) ? ST0_HEAD_ADDRESS : 0);
         pushResult({st0_, 0, 0, C, H, S, N});
+        setIRQ(true);
     }
 
     void endError(uint8_t C, uint8_t H, uint8_t S, uint8_t N, const bool write, const bool write_protect = false) {

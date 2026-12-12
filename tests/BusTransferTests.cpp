@@ -522,6 +522,67 @@ static void wordDma() {
             "channel 7 ignores page bit zero and reloads its word address at terminal count");
 }
 
+static void floppyMediaDetection() {
+    Bus bus;
+    bus.reset();
+    const auto command = [&](std::initializer_list<uint8_t> bytes) {
+        for (const auto byte : bytes) {
+            writePort(bus, 0x3f5, byte);
+        }
+    };
+    const auto readId = [&] {
+        command({0x4a, 0});
+        require(bus.fdc()->pollIrq(), "READ ID signals IRQ6 when its result is ready");
+        std::array<uint8_t, 7> result{};
+        for (auto& byte : result) {
+            byte = readPort(bus, 0x3f5);
+        }
+        require(!bus.fdc()->pollIrq(), "reading the result acknowledges IRQ6");
+        return result;
+    };
+
+    require(bus.fdc()->loadDisk(0, std::vector<uint8_t>(360 * 1024)), "mount 360 KB disk");
+    writePort(bus, 0x3f2, 0x18);
+    writePort(bus, 0x3f2, 0x1c);
+    for (unsigned i = 0; i < 22; ++i) {
+        bus.fdc()->tick();
+    }
+    for (unsigned drive = 0; drive < 4; ++drive) {
+        command({0x08});
+        require(readPort(bus, 0x3f5) == (0xc0 | drive) && readPort(bus, 0x3f5) == 0,
+                "reset reports each drive once");
+    }
+    command({0x08});
+    require(readPort(bus, 0x3f5) == 0x80 && !(readPort(bus, 0x3f4) & 0x40),
+            "Sense Interrupt with no pending completion has one result byte");
+
+    writePort(bus, 0x3f7, 0);
+    require(readId()[1] == 1, "500 kbit/s cannot read a 360 KB disk in the AT drive");
+    writePort(bus, 0x3f7, 1);
+    require(readPort(bus, 0x3f7) & 0x80, "writing the data rate preserves disk change");
+    command({0x0f, 0, 4});
+    bus.fdc()->tick();
+    require(bus.fdc()->pollIrq(), "seek signals IRQ6");
+    command({0x08});
+    require(readPort(bus, 0x3f5) == 0x20 && readPort(bus, 0x3f5) == 4,
+            "Sense Interrupt returns seek end and physical cylinder");
+    require(!(readPort(bus, 0x3f7) & 0x80), "stepping a mounted disk clears disk change");
+    const auto id = readId();
+    require(id[0] == 0 && id[3] == 2, "300 kbit/s reads disk cylinder 2 at physical cylinder 4");
+
+    command({0x07, 0});
+    command({0x08});
+    require(readPort(bus, 0x3f5) == 0x20 && readPort(bus, 0x3f5) == 0,
+            "recalibration reports seek end at cylinder zero");
+    bus.fdc()->ejectDisk(0);
+    require(readPort(bus, 0x3f7) & 0x80, "ejecting a disk asserts disk change");
+    require(bus.fdc()->loadDisk(0, std::vector<uint8_t>(720 * 1024)), "mount 720 KB disk");
+    writePort(bus, 0x3f7, 2);
+    require(readId()[0] == 0, "250 kbit/s reads double-density 3.5-inch media");
+    writePort(bus, 0x3f7, 3);
+    require(readId()[1] == 1, "reserved AT rate cannot read a sector ID");
+}
+
 static void floppyDmaCascade() {
     Bus bus;
     bus.reset();
@@ -536,6 +597,7 @@ static void floppyDmaCascade() {
     writePort(bus, 0x0b, 0x46); // Floppy to memory on channel 2.
     writePort(bus, 0x0a, 2);
     writePort(bus, 0x3f2, 0x1c);
+    writePort(bus, 0x3f7, 1); // 360 KB disk in the AT's 1.2 MB drive.
     for (const uint8_t byte : {0x46, 0, 0, 0, 1, 2, 1, 0x1b, 0xff}) {
         writePort(bus, 0x3f5, byte);
     }
@@ -812,6 +874,7 @@ int main() {
     dmaPageRegisters();
     resetAndDma();
     wordDma();
+    floppyMediaDetection();
     floppyDmaCascade();
     refreshWithDmaMasked();
     cgaDmaTiming();
