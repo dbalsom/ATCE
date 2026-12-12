@@ -29,10 +29,8 @@ void ExecutionUnit::acknowledgeForward() {
     } else { forwardPhase = ForwardPhase::Acknowledged; }
 }
 
-void ExecutionUnit::checkTransfer(const AddressResult& pins, bool write) const {
-    if (pins.fault || !memory.usesClockedBus()) { return; }
-
-    if (pendingFault || !memory.requestSlotAvailable(write)) { throw Stall("data request slot occupied"); }
+bool ExecutionUnit::canIssueTransfer(const AddressResult& pins, bool write) const {
+    return pins.fault || !memory.usesClockedBus() || (!pendingFault && memory.requestSlotAvailable(write));
 }
 
 void ExecutionUnit::recordTransfer(uint32_t address, bool write, bool prefix, bool io) {
@@ -86,7 +84,7 @@ unsigned ExecutionUnit::rejectDescriptorQuery() {
     return output & 0x7FF;
 }
 
-std::optional<uint16_t> ExecutionUnit::coprocessorProtection(unsigned test, Sample msw, bool statusPoll) {
+bool ExecutionUnit::applyCoprocessorProtection(unsigned test, Sample msw, bool statusPoll, unsigned& nextPc) {
     // WAIT raises #NM only if both MP and TS are set. Either bit being clear rules out #NM even if the other is unknown.
     // ESC raises #NM if either EM or TS is set, even if the other bit is unknown.
     const bool wait = test == 0x2A;
@@ -98,7 +96,7 @@ std::optional<uint16_t> ExecutionUnit::coprocessorProtection(unsigned test, Samp
                           | (msw.bits & 8 ? 0 : 0x080);
     auto output = protectionPla(protectionInputs(test, status));
 
-    if (output == 0) { return std::nullopt; }
+    if (output == 0) { return true; }
 
     if (test == 0x28 && output != 0xAD5) {
         // Memory ESC with an available coprocessor. Expand-down segments keep FFFFh
@@ -118,22 +116,27 @@ std::optional<uint16_t> ExecutionUnit::coprocessorProtection(unsigned test, Samp
         if (protectionRedirect || !(output & 0x800)) { unsupported("invalid memory ESC protection redirect"); }
 
         protectionRedirect = ProtectionRedirect{uint16_t(output & 0x7FF), 3};
-        return std::nullopt;
+        return true;
     }
 
     if (output != 0xAD5) { unsupported("unknown coprocessor availability output"); }
 
     const auto target = uint16_t(output & 0x7FF);
+    if (!memory.transfersComplete()) {
+        return false;
+    }
+
     beginCoprocessorFault(target);
 
     // For FNSTSW/FNSTCW, delay the fault redirect by three microinstructions. The third can
     // send the command to the coprocessor, but the fault occurs before the port read.
     if (statusPoll) {
         protectionRedirect = ProtectionRedirect{target, 3};
-        return std::nullopt;
+        return true;
     }
 
-    return target;
+    nextPc = target;
+    return true;
 }
 
 void ExecutionUnit::beginCoprocessorFault(uint16_t target) {
@@ -308,7 +311,12 @@ bool ExecutionUnit::isContributoryFaultEntry(unsigned addr) {
 
 void ExecutionUnit::beginEscalatedFault(uint16_t restartIp, DeliveryStage nextStage) {
     (void)restartIp;
-    memory.abortResponses();
+    // Let an issued transfer finish before the double-fault or shutdown handler
+    // starts. Replaying the word that requested the transfer could issue it twice.
+    drainingFaultTransfers = !memory.transfersComplete();
+    if (!drainingFaultTransfers) {
+        memory.abortResponses();
+    }
 
     if (stackTransition) {
         current.segmentCaches[1] = stackTransition->code;

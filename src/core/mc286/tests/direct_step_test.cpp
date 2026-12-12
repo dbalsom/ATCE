@@ -56,11 +56,14 @@ int main() {
         memory.startBusTransfer(serial);
 
         for (int attempt = 0; attempt < 2; ++attempt) {
-            try { cpu.advanceExecution(); assert(false); } catch (const Stall&) {}
+            assert(cpu.advanceExecution() == MicrostepResult::Waiting);
 
             assert(cpu.microaddress() == 0x2F0 && cpu.coverage()[0x2F0] == 0);
             assert(cpu.state().regs == initial.regs && cpu.state().addressOffset == 0x1000);
         }
+
+        const auto waiting = cpu.run();
+        assert(waiting.stop == Stop::Waiting && waiting.steps == 0);
 
         memory.supplyBusTransfer(serial, 0x4321);
         cpu.advanceExecution();
@@ -69,6 +72,43 @@ int main() {
         assert(cpu.state().regs[0x2D] == 6 && cpu.countCondition() == 6);
         assert(cpu.state().addressOffset == 0x1002 && cpu.state().regs[0x30] == 0x4321);
         assert(cpu.coverage()[0x2F0] == 1 && !memory.pending());
+    }
+
+    // A read waits for a free request slot. The following barrier holds until
+    // the new transfer completes, even after the bus has started it.
+    {
+        auto initial = GeneratedCpu::resetState();
+        initial.addressOffset = 0x1000;
+        initial.addressSegment = 11;
+        auto instruction = decode({0xA1, 0, 0x10}, initial);
+
+        instruction.physical.entryPoint = IuField<11>::value(0x01B);
+
+        Memory memory;
+        memory.useClockedBus();
+
+        ExecutionUnit cpu(memory);
+        cpu.start(initial, instruction);
+
+        memory.write(0x2000, 16, 0x1234);
+
+        const auto writeSerial = memory.busTransfers().front().serial;
+        memory.startBusTransfer(writeSerial);
+        assert(cpu.advanceExecution() == MicrostepResult::Waiting);
+        assert(memory.pendingReads() == 0 && cpu.coverage()[0x01B] == 0);
+
+        memory.supplyBusTransfer(writeSerial, 0);
+        assert(cpu.advanceExecution() == MicrostepResult::Advanced);
+        assert(memory.pendingReads() == 1 && cpu.microaddress() == 0x01C);
+
+        const auto readSerial = memory.busTransfers().front().serial;
+        memory.startBusTransfer(readSerial);
+        assert(cpu.advanceExecution() == MicrostepResult::Waiting);
+        assert(cpu.coverage()[0x01C] == 0);
+
+        memory.supplyBusTransfer(readSerial, 0x5678);
+        assert(cpu.advanceExecution() == MicrostepResult::Advanced);
+        assert(cpu.coverage()[0x01C] == 1 && memory.pendingReads() == 1);
     }
 
     const std::vector<std::vector<uint8_t>> programs = {

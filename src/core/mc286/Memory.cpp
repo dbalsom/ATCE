@@ -52,7 +52,7 @@ void Memory::startBusTransfer(uint64_t serial) {
 
 void Memory::acknowledgeInterrupt() {
     if (clockedBus) {
-        if (!requestSlotAvailable(false)) { throw Stall("data request slot occupied"); }
+        if (!requestSlotAvailable(false)) { unsupported("issued a transfer into an occupied request slot"); }
 
         const auto serial = ++nextTransfer;
         transfers.push_back({serial, 0, 16, false, false, true, 0});
@@ -102,27 +102,27 @@ void Memory::tick() {
     }
 }
 
-void Memory::checkAbortResponses() const {
-    if (!transfers.empty()) { throw Stall("fault awaiting clocked bus completion"); }
-
-    if (transferRemaining && *transferRemaining) {
-        throw Stall("fault awaiting outstanding transfer completion");
-    }
+bool Memory::transfersComplete() const {
+    return transfers.empty() && transferRemaining.value_or(0) == 0;
 }
 
 void Memory::abortResponses() {
-    checkAbortResponses();
+    if (!transfersComplete()) {
+        unsupported("aborted responses before the bus transfer completed");
+    }
+
     reads.clear();
 }
 
-void Memory::discardReadyResponses() {
+bool Memory::tryDiscardReadyResponses() {
     for (const auto& read : reads) {
         if (read.remaining || read.busSerial) {
-            throw Stall("OPR_R awaiting functional bus response");
+            return false;
         }
     }
 
     reads.clear();
+    return true;
 }
 
 void Memory::read(uint32_t address, unsigned width, unsigned latency, bool io) {
@@ -131,7 +131,7 @@ void Memory::read(uint32_t address, unsigned width, unsigned latency, bool io) {
     }
 
     if (clockedBus) {
-        if (!requestSlotAvailable(false)) { throw Stall("data request slot occupied"); }
+        if (!requestSlotAvailable(false)) { unsupported("issued a transfer into an occupied request slot"); }
 
         const auto serial = ++nextTransfer;
         transfers.push_back({serial, address, width, false, io, false, 0});
@@ -228,13 +228,17 @@ Memory::Read Memory::sampleRead(uint32_t address, unsigned width, bool io) {
     return {value, 0, knownMask};
 }
 
-uint16_t Memory::peek() const {
+bool Memory::responseReady() const {
     if (reads.empty()) {
         unsupported("OPR_R without a pending read");
     }
 
-    if (reads.front().remaining || reads.front().busSerial) {
-        throw Stall("OPR_R awaiting functional bus response");
+    return !reads.front().remaining && !reads.front().busSerial;
+}
+
+uint16_t Memory::peek() const {
+    if (!responseReady()) {
+        unsupported("sampled OPR_R before the bus response was ready");
     }
 
     return reads.front().value;
@@ -250,22 +254,20 @@ void Memory::pop() {
     reads.pop_front();
 }
 
-void Memory::barrier() const {
+bool Memory::barrierReady() const {
     if (!transfers.empty() && !(barrierAtAcceptance && transfers.back().accepted)) {
-        throw Stall("bus barrier awaiting clocked handshake");
+        return false;
     }
 
     if (!transferRemaining) {
         // The clocked bus owns the complete transfer queue. It starts idle,
         // including when the first instruction faults before any data request.
-        if (clockedBus && transfers.empty()) { return; }
+        if (clockedBus && transfers.empty()) { return true; }
 
         unsupported("bus barrier before known transfer completion state");
     }
 
-    if (*transferRemaining) {
-        throw Stall("bus barrier awaiting functional transfer completion");
-    }
+    return *transferRemaining == 0;
 }
 
 void Memory::write(uint32_t address, unsigned width, uint16_t value, unsigned latency, bool io) {
@@ -274,7 +276,7 @@ void Memory::write(uint32_t address, unsigned width, uint16_t value, unsigned la
     }
 
     if (clockedBus) {
-        if (!requestSlotAvailable(true)) { throw Stall("data request slot occupied"); }
+        if (!requestSlotAvailable(true)) { unsupported("issued a transfer into an occupied request slot"); }
 
         transfers.push_back({++nextTransfer, address, width, true, io, false, value});
         transferRemaining = std::max(transferRemaining.value_or(0), latency);

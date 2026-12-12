@@ -173,8 +173,10 @@ int main() {
         bool completed = false;
 
         while (!completed) {
-            try { completed = waiting.advanceExecution(); }
-            catch (const marty::mc286::Stall&) {
+            const auto step = waiting.advanceExecution();
+            completed = step == marty::mc286::MicrostepResult::Completed;
+
+            if (step == marty::mc286::MicrostepResult::Waiting) {
                 if (++stalls == 100) {
                     const auto serial = delayed.busTransfers().front().serial;
                     delayed.startBusTransfer(serial);
@@ -249,7 +251,7 @@ int main() {
 
         unit.start(initial, inst);
 
-        assert(!unit.advanceExecution()); // executes mc007
+        assert(unit.advanceExecution() == marty::mc286::MicrostepResult::Advanced); // executes mc007
         assert(unit.state().regs[9] == 0xF000);
         assert(unit.state().segmentCaches[1] == (marty::mc286::SegmentCache{0xFF0000, 0x1234, 0x82}));
     }

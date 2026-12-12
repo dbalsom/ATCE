@@ -245,7 +245,7 @@ case 0x015: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x016: { // MD MS RS CT AJ BC: 2F 3F 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Fu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -278,16 +278,17 @@ case 0x01A: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x01B: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x01C: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     break;
 }
 case 0x01D: { // MD MS RS CT AJ BC: 3F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x3Fu, reply);
     acceptOperand(reply);
@@ -303,16 +304,17 @@ case 0x01E: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x01F: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x020: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     break;
 }
 case 0x021: { // MD MS RS CT AJ BC: 3E 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x3Eu, reply);
     acceptOperand(reply);
@@ -328,7 +330,7 @@ case 0x022: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x023: { // MD MS RS CT AJ BC: 2F 2C 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Cu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -385,7 +387,7 @@ case 0x029: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x02A: { // MD MS RS CT AJ BC: 1F 0D 1D 13 59 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x35D, (readSource(0x17).require(1) & 1) != 0, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, false);
     break;
@@ -415,6 +417,7 @@ case 0x02C: { // MD MS RS CT AJ BC: 1F 1F 1F 18 3C 00
     break;
 }
 case 0x02D: { // MD MS RS CT AJ BC: 2A 30 18 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) { unsupported("protected cache publication unresolved"); }
@@ -450,7 +453,7 @@ case 0x030: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x031: { // MD MS RS CT AJ BC: 2F 3D 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Du);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -470,7 +473,7 @@ case 0x033: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x034: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -497,6 +500,7 @@ case 0x035: { // MD MS RS CT AJ BC: 32 04 37 06 08 0D
     break;
 }
 case 0x036: { // MD MS RS CT AJ BC: 04 2A 1F 00 36 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     const auto mBus = readSource(0x2Au);
     {
@@ -507,7 +511,8 @@ case 0x036: { // MD MS RS CT AJ BC: 04 2A 1F 00 36 09
 }
 case 0x037: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     requestedFault = writeBus(pins, output, false, true, true);
@@ -540,7 +545,7 @@ case 0x039: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x03A: { // MD MS RS CT AJ BC: 2F 3E 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Eu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -576,7 +581,7 @@ case 0x03C: { // MD MS RS CT AJ BC: 32 04 22 05 08 0C
 }
 case 0x03D: { // MD MS RS CT AJ BC: 04 2A 1F 00 36 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     {
         current.stackRecoveryEligible = true;
@@ -594,13 +599,15 @@ case 0x03E: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
     break;
 }
 case 0x03F: { // MD MS RS CT AJ BC: 1F 1F 32 00 5A 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     newBranch = branchTo(0x032, true, BranchMode::Exclusive);
     break;
 }
 case 0x040: { // MD MS RS CT AJ BC: 1F 1F 1F 17 3C 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     if (!pendingBranch) { unsupported("conditional completion without a known branch outcome"); }
     requestCompletion = retireWhen((pendingBranch && pendingBranch->taken));
@@ -628,7 +635,7 @@ case 0x041: { // MD MS RS CT AJ BC: 32 04 22 05 08 0C
 }
 case 0x042: { // MD MS RS CT AJ BC: 04 2A 1F 13 36 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     {
         current.stackRecoveryEligible = true;
@@ -638,11 +645,12 @@ case 0x042: { // MD MS RS CT AJ BC: 04 2A 1F 13 36 15
     break;
 }
 case 0x043: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     break;
 }
 case 0x044: { // MD MS RS CT AJ BC: 3F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x3Fu, reply);
     acceptOperand(reply);
@@ -672,7 +680,7 @@ case 0x045: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x046: { // MD MS RS CT AJ BC: 2F 3D 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Du);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -708,7 +716,7 @@ case 0x048: { // MD MS RS CT AJ BC: 32 04 22 05 08 0C
 }
 case 0x049: { // MD MS RS CT AJ BC: 1F 0D 21 13 59 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x361, (readSource(0x17).require(1) & 1) != 0, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, false);
     break;
@@ -743,6 +751,7 @@ case 0x04B: { // MD MS RS CT AJ BC: 04 2A 1F 18 36 00
     break;
 }
 case 0x04C: { // MD MS RS CT AJ BC: 2A 30 18 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) { unsupported("protected cache publication unresolved"); }
@@ -771,18 +780,18 @@ case 0x04D: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0E
 }
 case 0x04E: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x04F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 0F
-    if (memory.pending()) { (void)memory.peek(); }
+    if (memory.pending() && !memory.responseReady()) { return MicrostepResult::Waiting; }
     current.finalTransfer = true;
     break;
 }
 case 0x050: { // MD MS RS CT AJ BC: 2F 3F 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Fu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -790,6 +799,7 @@ case 0x050: { // MD MS RS CT AJ BC: 2F 3F 1F 1F 3C 1E
     break;
 }
 case 0x051: { // MD MS RS CT AJ BC: 3E 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x3Eu, reply);
     acceptOperand(reply);
@@ -826,16 +836,17 @@ case 0x055: { // MD MS RS CT AJ BC: 34 2C 1F 05 3C 0C
 }
 case 0x056: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 11
     const auto pins = portAddress();
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, true, false);
     break;
 }
 case 0x057: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     break;
 }
 case 0x058: { // MD MS RS CT AJ BC: 3E 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x3Eu, reply);
     acceptOperand(reply);
@@ -852,7 +863,7 @@ case 0x059: { // MD MS RS CT AJ BC: 34 02 3D 05 5A 0C
 }
 case 0x05A: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 11
     const auto pins = portAddress();
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, true, false);
     break;
 }
@@ -867,7 +878,7 @@ case 0x05B: { // MD MS RS CT AJ BC: 34 2C 1F 05 3C 0C
 }
 case 0x05C: { // MD MS RS CT AJ BC: 2F 3F 1F 1F 3C 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Fu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -888,7 +899,7 @@ case 0x05E: { // MD MS RS CT AJ BC: 34 02 3E 05 5A 0C
 }
 case 0x05F: { // MD MS RS CT AJ BC: 2F 3F 1F 17 3C 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Fu);
     if (!pendingBranch) { unsupported("conditional completion without a known branch outcome"); }
     requestCompletion = retireWhen((pendingBranch && pendingBranch->taken));
@@ -907,16 +918,17 @@ case 0x060: { // MD MS RS CT AJ BC: 35 20 03 06 3C 0C
 }
 case 0x061: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x062: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     break;
 }
 case 0x063: { // MD MS RS CT AJ BC: 20 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x20u, reply);
     acceptOperand(reply);
@@ -953,7 +965,7 @@ case 0x067: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x068: { // MD MS RS CT AJ BC: 1F 1F 03 08 61 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         const bool protectedMode=readSource(0x17).require(1)&1;
         unsigned selected=0x03u;
@@ -974,12 +986,13 @@ case 0x069: { // MD MS RS CT AJ BC: 35 1F 22 0A 3C 0C
 }
 case 0x06A: { // MD MS RS CT AJ BC: 1F 0D 26 13 59 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x366, (readSource(0x17).require(1) & 1) != 0, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x06B: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -992,6 +1005,7 @@ case 0x06C: { // MD MS RS CT AJ BC: 3E 30 1F 1F 3C 00
     break;
 }
 case 0x06D: { // MD MS RS CT AJ BC: 0B 30 2C 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) { unsupported("protected cache publication unresolved"); }
@@ -1015,7 +1029,7 @@ case 0x06E: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x06F: { // MD MS RS CT AJ BC: 1F 1F 00 08 61 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         const bool protectedMode=readSource(0x17).require(1)&1;
         unsigned selected=0x00u;
@@ -1036,12 +1050,13 @@ case 0x070: { // MD MS RS CT AJ BC: 35 1F 22 0A 3C 0C
 }
 case 0x071: { // MD MS RS CT AJ BC: 1F 0D 2F 13 59 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x36F, (readSource(0x17).require(1) & 1) != 0, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x072: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -1054,6 +1069,7 @@ case 0x073: { // MD MS RS CT AJ BC: 3E 30 1F 1F 3C 00
     break;
 }
 case 0x074: { // MD MS RS CT AJ BC: 08 30 20 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) { unsupported("protected cache publication unresolved"); }
@@ -1109,7 +1125,7 @@ case 0x079: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x07A: { // MD MS RS CT AJ BC: 2F 0E 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Eu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -1145,7 +1161,7 @@ case 0x07C: { // MD MS RS CT AJ BC: 32 04 22 05 08 0C
 }
 case 0x07D: { // MD MS RS CT AJ BC: 04 2A 1F 13 36 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     {
         current.stackRecoveryEligible = true;
@@ -1155,10 +1171,11 @@ case 0x07D: { // MD MS RS CT AJ BC: 04 2A 1F 13 36 15
     break;
 }
 case 0x07E: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x07F: { // MD MS RS CT AJ BC: 0E 30 1F 1F 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x0Eu, reply, FlagsWrite::RestoreAtRni);
@@ -1221,15 +1238,16 @@ case 0x089: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x08A: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x08B: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x08C: { // MD MS RS CT AJ BC: 1F 30 1D 00 00 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         binary(reply, readRSource(0x1Du));
@@ -1239,7 +1257,7 @@ case 0x08C: { // MD MS RS CT AJ BC: 1F 30 1D 00 00 08
 }
 case 0x08D: { // MD MS RS CT AJ BC: 2F 2A 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -1259,17 +1277,18 @@ case 0x08F: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x090: { // MD MS RS CT AJ BC: 10 2C 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x10u, readSource(0x2Cu));
     if (instruction.synthesized.immediateStream) { ++immediateCursor; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x091: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x092: { // MD MS RS CT AJ BC: 1F 30 0A 00 00 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         binary(reply, readRSource(0x0Au));
@@ -1279,7 +1298,7 @@ case 0x092: { // MD MS RS CT AJ BC: 1F 30 0A 00 00 08
 }
 case 0x093: { // MD MS RS CT AJ BC: 2F 2A 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -1299,15 +1318,16 @@ case 0x095: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x096: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x097: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x098: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -1345,15 +1365,16 @@ case 0x09D: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x09E: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x09F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x0A0: { // MD MS RS CT AJ BC: 1F 30 1F 00 01 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         unary(reply, readRSource(0x1Fu), 0x1Fu);
@@ -1363,7 +1384,7 @@ case 0x0A0: { // MD MS RS CT AJ BC: 1F 30 1F 00 01 08
 }
 case 0x0A1: { // MD MS RS CT AJ BC: 2F 2A 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -1394,15 +1415,16 @@ case 0x0A5: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x0A6: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x0A7: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x0A8: { // MD MS RS CT AJ BC: 1F 30 1F 00 02 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         shift(reply);
@@ -1412,7 +1434,7 @@ case 0x0A8: { // MD MS RS CT AJ BC: 1F 30 1F 00 02 08
 }
 case 0x0A9: { // MD MS RS CT AJ BC: 2F 2A 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -1472,15 +1494,16 @@ case 0x0B1: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x0B2: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x0B3: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x0B4: { // MD MS RS CT AJ BC: 1F 30 1D 1F 03 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     {
@@ -1502,17 +1525,18 @@ case 0x0B6: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x0B7: { // MD MS RS CT AJ BC: 10 2C 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x10u, readSource(0x2Cu));
     if (instruction.synthesized.immediateStream) { ++immediateCursor; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x0B8: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x0B9: { // MD MS RS CT AJ BC: 1F 30 0A 1F 03 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     {
@@ -1534,15 +1558,16 @@ case 0x0BB: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x0BC: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x0BD: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x0BE: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -1634,7 +1659,7 @@ case 0x0C9: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x0CA: { // MD MS RS CT AJ BC: 3D 01 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x3Du, readSource(0x01u));
     requestedFault = readBus(pins, false, true);
     break;
@@ -1657,6 +1682,7 @@ case 0x0CC: { // MD MS RS CT AJ BC: 1F 1F 3E 00 44 00
     break;
 }
 case 0x0CD: { // MD MS RS CT AJ BC: 1F 30 1F 17 10 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     if (!pendingBranch) { unsupported("conditional completion without a known branch outcome"); }
     requestCompletion = retireWhen((pendingBranch && pendingBranch->taken));
@@ -1688,7 +1714,7 @@ case 0x0CF: { // MD MS RS CT AJ BC: 1F 2A 1F 00 02 03
 }
 case 0x0D0: { // MD MS RS CT AJ BC: 2F 2A 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -1708,7 +1734,7 @@ case 0x0D2: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x0D3: { // MD MS RS CT AJ BC: 3D 2C 38 00 5A 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Cu);
     newBranch = branchTo(0x0CC, true, BranchMode::Exclusive);
     writeDestination(0x3Du, mBus);
@@ -1991,7 +2017,7 @@ case 0x0F7: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x0F8: { // MD MS RS CT AJ BC: 1F 1F 1F 13 11 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         const auto source = readRSource(0x1Fu);
         current.sigma = source.bits;
@@ -2005,6 +2031,7 @@ case 0x0F9: { // MD MS RS CT AJ BC: 1F 03 2C 00 3F 00
     break;
 }
 case 0x0FA: { // MD MS RS CT AJ BC: 18 30 27 00 3A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         current.regs[0x2D]=data::constants[(0x27u&31)^data::constant_index_xor];
@@ -2024,7 +2051,7 @@ case 0x0FB: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x0FC: { // MD MS RS CT AJ BC: 1F 1F 1F 13 11 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         const auto source = readRSource(0x1Fu);
         current.sigma = source.bits;
@@ -2038,6 +2065,7 @@ case 0x0FD: { // MD MS RS CT AJ BC: 1F 03 32 00 3F 00
     break;
 }
 case 0x0FE: { // MD MS RS CT AJ BC: 18 30 28 00 3A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         current.regs[0x2D]=data::constants[(0x28u&31)^data::constant_index_xor];
@@ -2157,7 +2185,7 @@ case 0x10D: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x10E: { // MD MS RS CT AJ BC: 1F 24 1F 13 10 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         const auto source = readSource(0x24u);
         current.sigma = source.bits;
@@ -2176,6 +2204,7 @@ case 0x10F: { // MD MS RS CT AJ BC: 18 20 27 00 3A 00
     break;
 }
 case 0x110: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -2224,7 +2253,7 @@ case 0x116: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x117: { // MD MS RS CT AJ BC: 1F 02 1F 13 10 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         const auto source = readSource(0x02u);
         current.sigma = source.bits;
@@ -2243,6 +2272,7 @@ case 0x118: { // MD MS RS CT AJ BC: 18 00 28 00 3A 00
     break;
 }
 case 0x119: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -2435,7 +2465,7 @@ case 0x135: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x136: { // MD MS RS CT AJ BC: 1F 24 1F 13 10 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         const auto source = readSource(0x24u);
         current.sigma = source.bits;
@@ -2454,6 +2484,7 @@ case 0x137: { // MD MS RS CT AJ BC: 18 20 26 00 3A 00
     break;
 }
 case 0x138: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -2524,7 +2555,7 @@ case 0x142: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x143: { // MD MS RS CT AJ BC: 1F 02 1F 13 10 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         const auto source = readSource(0x02u);
         current.sigma = source.bits;
@@ -2543,6 +2574,7 @@ case 0x144: { // MD MS RS CT AJ BC: 18 00 2F 00 3A 00
     break;
 }
 case 0x145: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -2688,7 +2720,8 @@ case 0x159: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x15A: { // MD MS RS CT AJ BC: 07 2A 1F 00 3B 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     const auto mBus = readSource(0x2Au);
     {
@@ -2700,6 +2733,7 @@ case 0x15A: { // MD MS RS CT AJ BC: 07 2A 1F 00 3B 16
     break;
 }
 case 0x15B: { // MD MS RS CT AJ BC: 35 06 1F 05 05 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     const auto mBus = readSource(0x06u);
     {
@@ -2714,7 +2748,7 @@ case 0x15B: { // MD MS RS CT AJ BC: 35 06 1F 05 05 09
 }
 case 0x15C: { // MD MS RS CT AJ BC: 06 2A 3D 00 47 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     std::optional<Event> sampledEvent;
     {
@@ -2755,7 +2789,8 @@ case 0x15D: { // MD MS RS CT AJ BC: 30 07 1F 05 05 0C
 }
 case 0x15E: { // MD MS RS CT AJ BC: 01 2D 1F 13 3B 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     const auto mBus = readSource(0x2Du);
     {
@@ -2767,6 +2802,7 @@ case 0x15E: { // MD MS RS CT AJ BC: 01 2D 1F 13 3B 16
     break;
 }
 case 0x15F: { // MD MS RS CT AJ BC: 07 2A 1F 10 3C 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     const auto mBus = readSource(0x2Au);
     std::optional<Event> sampledEvent;
@@ -2812,7 +2848,7 @@ case 0x163: { // MD MS RS CT AJ BC: 35 06 1F 05 05 0C
 }
 case 0x164: { // MD MS RS CT AJ BC: 06 2A 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x06u, readSource(0x2Au));
     requestedFault = readBus(pins, false, true);
     break;
@@ -2830,6 +2866,7 @@ case 0x165: { // MD MS RS CT AJ BC: 30 07 1F 05 05 0C
     break;
 }
 case 0x166: { // MD MS RS CT AJ BC: 07 2A 3B 00 5A 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     const auto mBus = readSource(0x2Au);
     newBranch = branchTo(0x162, true, BranchMode::Exclusive);
@@ -2838,7 +2875,8 @@ case 0x166: { // MD MS RS CT AJ BC: 07 2A 3B 00 5A 09
 }
 case 0x167: { // MD MS RS CT AJ BC: 1F 1F 1F 17 3C 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     if (!pendingBranch) { unsupported("conditional completion without a known branch outcome"); }
     requestCompletion = retireWhen((pendingBranch && pendingBranch->taken));
@@ -2891,7 +2929,7 @@ case 0x16B: { // MD MS RS CT AJ BC: 30 07 1F 15 05 0C
 }
 case 0x16C: { // MD MS RS CT AJ BC: 07 2A 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x07u, readSource(0x2Au));
     requestedFault = readBus(pins, false, true);
     break;
@@ -2910,7 +2948,7 @@ case 0x16D: { // MD MS RS CT AJ BC: 35 06 1F 05 05 0C
 }
 case 0x16E: { // MD MS RS CT AJ BC: 06 2A 1F 13 3B 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -2921,6 +2959,7 @@ case 0x16E: { // MD MS RS CT AJ BC: 06 2A 1F 13 3B 15
     break;
 }
 case 0x16F: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -2930,6 +2969,7 @@ case 0x170: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
     break;
 }
 case 0x171: { // MD MS RS CT AJ BC: 1F 30 0A 00 0D 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         AluControls controls; controls.arithmetic = true; controls.complementR = true;
@@ -3060,7 +3100,7 @@ case 0x17C: { // MD MS RS CT AJ BC: 30 07 1F 05 05 0C
 }
 case 0x17D: { // MD MS RS CT AJ BC: 07 2A 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x07u, readSource(0x2Au));
     requestedFault = readBus(pins, false, true);
     break;
@@ -3079,12 +3119,13 @@ case 0x17E: { // MD MS RS CT AJ BC: 35 06 1F 05 05 0C
 }
 case 0x17F: { // MD MS RS CT AJ BC: 06 2A 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x06u, readSource(0x2Au));
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x180: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -3095,6 +3136,7 @@ case 0x181: { // MD MS RS CT AJ BC: 1F 1F 39 00 5A 00
     break;
 }
 case 0x182: { // MD MS RS CT AJ BC: 1F 30 0A 17 0D 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     if (!pendingBranch) { unsupported("conditional completion without a known branch outcome"); }
     requestCompletion = retireWhen((pendingBranch && pendingBranch->taken));
@@ -3153,7 +3195,7 @@ case 0x186: { // MD MS RS CT AJ BC: 30 07 1F 15 05 0C
 }
 case 0x187: { // MD MS RS CT AJ BC: 07 2A 1F 13 3B 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -3164,10 +3206,11 @@ case 0x187: { // MD MS RS CT AJ BC: 07 2A 1F 13 3B 15
     break;
 }
 case 0x188: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x189: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -3271,16 +3314,17 @@ case 0x191: { // MD MS RS CT AJ BC: 30 07 1F 05 05 0C
 }
 case 0x192: { // MD MS RS CT AJ BC: 07 2A 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x07u, readSource(0x2Au));
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x193: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x194: { // MD MS RS CT AJ BC: 10 30 0C 00 5A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     newBranch = branchTo(0x1A1, true, BranchMode::Exclusive);
     writeDestination(0x10u, reply);
@@ -3344,7 +3388,7 @@ case 0x199: { // MD MS RS CT AJ BC: 35 06 1F 15 05 0C
 }
 case 0x19A: { // MD MS RS CT AJ BC: 06 2A 1F 13 3B 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -3391,6 +3435,7 @@ case 0x19C: { // MD MS RS CT AJ BC: 1F 1F 3D 00 47 00
     break;
 }
 case 0x19D: { // MD MS RS CT AJ BC: 3E 30 1F 10 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     std::optional<Event> sampledEvent;
     {
@@ -3440,17 +3485,18 @@ case 0x1A2: { // MD MS RS CT AJ BC: 35 06 1F 05 05 0C
 }
 case 0x1A3: { // MD MS RS CT AJ BC: 06 2A 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x06u, readSource(0x2Au));
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x1A4: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     break;
 }
 case 0x1A5: { // MD MS RS CT AJ BC: 3E 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x3Eu, reply);
     acceptOperand(reply);
@@ -3509,7 +3555,7 @@ case 0x1AA: { // MD MS RS CT AJ BC: 30 07 1F 15 05 0C
 }
 case 0x1AB: { // MD MS RS CT AJ BC: 2F 3F 3E 13 47 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Fu);
     std::optional<Event> sampledEvent;
     {
@@ -3598,7 +3644,7 @@ case 0x1B2: { // MD MS RS CT AJ BC: 30 07 1F 05 05 0C
 }
 case 0x1B3: { // MD MS RS CT AJ BC: 2F 3F 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Fu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -3659,13 +3705,13 @@ case 0x1B7: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x1B8: { // MD MS RS CT AJ BC: 2F 2E 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
 }
 case 0x1B9: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x1BA: { // MD MS RS CT AJ BC: 0D 18 1F 1F 3C 00
@@ -3704,7 +3750,7 @@ case 0x1BE: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x1BF: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -3732,12 +3778,13 @@ case 0x1C0: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x1C1: { // MD MS RS CT AJ BC: 2F 2E 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
 }
 case 0x1C2: { // MD MS RS CT AJ BC: 18 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x18u, reply);
     acceptOperand(reply);
@@ -3796,7 +3843,7 @@ case 0x1C7: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x1C8: { // MD MS RS CT AJ BC: 2F 09 09 00 5A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x09u);
     newBranch = branchTo(0x1D2, true, BranchMode::Exclusive);
     writeDestination(0x2Fu, mBus);
@@ -3827,7 +3874,7 @@ case 0x1CA: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x1CB: { // MD MS RS CT AJ BC: 1F 1F 0D 08 67 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (readSource(0x17).require(1)&1) {
             current.selectedCache=1;
@@ -3850,12 +3897,13 @@ case 0x1CC: { // MD MS RS CT AJ BC: 10 2E 22 0A 3C 0C
 }
 case 0x1CD: { // MD MS RS CT AJ BC: 1F 13 2A 00 59 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x4EA, (readSource(0x17).require(1) & 1) != 0, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x1CE: { // MD MS RS CT AJ BC: 2D 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x2Du, reply);
     acceptOperand(reply);
@@ -3885,12 +3933,13 @@ case 0x1CF: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x1D0: { // MD MS RS CT AJ BC: 2F 09 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x09u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
 }
 case 0x1D1: { // MD MS RS CT AJ BC: 09 30 24 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) { unsupported("protected cache publication unresolved"); }
@@ -3947,7 +3996,7 @@ case 0x1D5: { // MD MS RS CT AJ BC: 32 11 37 06 08 0C
 }
 case 0x1D6: { // MD MS RS CT AJ BC: 2F 10 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x10u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -4032,15 +4081,16 @@ case 0x1E1: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x1E2: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x1E3: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x1E4: { // MD MS RS CT AJ BC: 31 30 37 05 5A 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     newBranch = branchTo(0x1DC, true, BranchMode::Exclusive);
     {
@@ -4129,7 +4179,7 @@ case 0x1EF: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x1F0: { // MD MS RS CT AJ BC: 1F 1F 0C 08 67 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (readSource(0x17).require(1)&1) {
             current.selectedCache=1;
@@ -4150,12 +4200,13 @@ case 0x1F1: { // MD MS RS CT AJ BC: 35 1F 22 0A 3C 0C
 }
 case 0x1F2: { // MD MS RS CT AJ BC: 1F 11 16 13 59 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x456, (readSource(0x17).require(1) & 1) != 0, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x1F3: { // MD MS RS CT AJ BC: 10 30 1F 00 10 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         const auto source = reply;
@@ -4171,6 +4222,7 @@ case 0x1F4: { // MD MS RS CT AJ BC: 1F 1F 34 00 5A 00
     break;
 }
 case 0x1F5: { // MD MS RS CT AJ BC: 09 30 24 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) { unsupported("protected cache publication unresolved"); }
@@ -4439,7 +4491,7 @@ case 0x20E: { // MD MS RS CT AJ BC: 32 04 22 05 08 0C
 }
 case 0x20F: { // MD MS RS CT AJ BC: 11 2A 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x11u, readSource(0x2Au));
     requestedFault = readBus(pins, false, true);
     break;
@@ -4480,7 +4532,7 @@ case 0x212: { // MD MS RS CT AJ BC: 32 04 22 05 08 0C
 }
 case 0x213: { // MD MS RS CT AJ BC: 1F 15 3E 00 59 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x57E, (readSource(0x17).require(1) & 1) != 0, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, true);
     break;
@@ -4503,12 +4555,13 @@ case 0x214: { // MD MS RS CT AJ BC: 1F 2A 22 0A 08 0D
 }
 case 0x215: { // MD MS RS CT AJ BC: 11 2A 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x11u, readSource(0x2Au));
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x216: { // MD MS RS CT AJ BC: 10 30 19 00 5A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     newBranch = branchTo(0x230, true, BranchMode::Exclusive);
     writeDestination(0x10u, reply);
@@ -4592,7 +4645,7 @@ case 0x21F: { // MD MS RS CT AJ BC: 32 04 37 06 3C 0C
 }
 case 0x220: { // MD MS RS CT AJ BC: 2F 0E 06 00 5A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Eu);
     newBranch = branchTo(0x227, true, BranchMode::Exclusive);
     writeDestination(0x2Fu, mBus);
@@ -4651,7 +4704,7 @@ case 0x224: { // MD MS RS CT AJ BC: 32 04 37 06 3C 0C
 }
 case 0x225: { // MD MS RS CT AJ BC: 2F 0E 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -4680,7 +4733,7 @@ case 0x226: { // MD MS RS CT AJ BC: 32 2A 1F 02 14 0C
 }
 case 0x227: { // MD MS RS CT AJ BC: 2F 09 1F 00 22 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x09u);
     {
         trapOnEntry = false;
@@ -4711,7 +4764,7 @@ case 0x228: { // MD MS RS CT AJ BC: 32 1F 1F 02 3C 0C
 }
 case 0x229: { // MD MS RS CT AJ BC: 2F 2E 1F 00 23 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Eu);
     {
         const uint16_t mask=0x200;
@@ -4735,7 +4788,7 @@ case 0x22A: { // MD MS RS CT AJ BC: 36 2A 1F 05 3C 0C
 }
 case 0x22B: { // MD MS RS CT AJ BC: 1F 04 37 00 08 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (operandWidth() != 16) { unsupported("fixed ADD byte-width qualification unresolved"); }
         const uint16_t left = readSource(0x04u).require(0xFFFF);
@@ -4758,7 +4811,7 @@ case 0x22C: { // MD MS RS CT AJ BC: 36 1F 22 0A 3C 0C
 }
 case 0x22D: { // MD MS RS CT AJ BC: 1F 2A 37 13 08 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (operandWidth() != 16) { unsupported("fixed ADD byte-width qualification unresolved"); }
         const uint16_t left = readSource(0x2Au).require(0xFFFF);
@@ -4770,6 +4823,7 @@ case 0x22D: { // MD MS RS CT AJ BC: 1F 2A 37 13 08 15
     break;
 }
 case 0x22E: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -4786,6 +4840,7 @@ case 0x22F: { // MD MS RS CT AJ BC: 1F 2A 37 00 08 00
     break;
 }
 case 0x230: { // MD MS RS CT AJ BC: 09 30 24 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) { unsupported("protected cache publication unresolved"); }
@@ -4848,7 +4903,7 @@ case 0x237: { // MD MS RS CT AJ BC: 34 1F 1F 0E 2D 0E
     break;
 }
 case 0x238: { // MD MS RS CT AJ BC: 1F 1F 1F 00 32 10
-    checkTransfer({}, false);
+    if (!canIssueTransfer({}, false)) { return MicrostepResult::Waiting; }
     {
         if ((eventDelivery && acknowledgePhase == AckPhase::AwaitPreparation)) {
             acknowledgePhase = AckPhase::Prepared;
@@ -4861,6 +4916,7 @@ case 0x238: { // MD MS RS CT AJ BC: 1F 1F 1F 00 32 10
     break;
 }
 case 0x239: { // MD MS RS CT AJ BC: 1F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     acceptOperand(reply);
     break;
@@ -4876,11 +4932,12 @@ case 0x23A: { // MD MS RS CT AJ BC: 34 1F 1F 0E 3C 0E
     break;
 }
 case 0x23B: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 10
-    checkTransfer({}, false);
+    if (!canIssueTransfer({}, false)) { return MicrostepResult::Waiting; }
     acknowledgeBusInterrupt();
     break;
 }
 case 0x23C: { // MD MS RS CT AJ BC: 1F 30 35 00 07 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         const uint16_t left = reply.require(0xFFFF);
@@ -4910,7 +4967,7 @@ case 0x23E: { // MD MS RS CT AJ BC: 1F 2A 1F 00 14 00
     break;
 }
 case 0x23F: { // MD MS RS CT AJ BC: 32 04 37 06 3C 0F
-    if (memory.pending()) { (void)memory.peek(); }
+    if (memory.pending() && !memory.responseReady()) { return MicrostepResult::Waiting; }
     {
         if (operandWidth() != 16) { unsupported("stack address requires word width"); }
         const Sample m = readSource(0x04u);
@@ -4928,7 +4985,7 @@ case 0x23F: { // MD MS RS CT AJ BC: 32 04 37 06 3C 0F
 }
 case 0x240: { // MD MS RS CT AJ BC: 2F 0E 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -4957,7 +5014,7 @@ case 0x241: { // MD MS RS CT AJ BC: 32 2A 1F 02 14 0C
 }
 case 0x242: { // MD MS RS CT AJ BC: 2F 09 1F 00 22 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x09u);
     {
         trapOnEntry = false;
@@ -4989,7 +5046,7 @@ case 0x243: { // MD MS RS CT AJ BC: 32 1F 26 02 5A 0C
 }
 case 0x244: { // MD MS RS CT AJ BC: 2F 0D 1F 00 23 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Du);
     {
         const uint16_t mask=0x200;
@@ -5148,7 +5205,7 @@ case 0x252: { // MD MS RS CT AJ BC: 32 04 37 06 3C 0C
 }
 case 0x253: { // MD MS RS CT AJ BC: 2F 0E 2E 00 5A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Eu);
     newBranch = branchTo(0x242, true, BranchMode::Exclusive);
     writeDestination(0x2Fu, mBus);
@@ -5280,7 +5337,7 @@ case 0x260: { // MD MS RS CT AJ BC: 32 04 24 06 3C 0C
 }
 case 0x261: { // MD MS RS CT AJ BC: 1F 04 26 00 08 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (operandWidth() != 16) { unsupported("fixed ADD byte-width qualification unresolved"); }
         const uint16_t left = readSource(0x04u).require(0xFFFF);
@@ -5305,11 +5362,12 @@ case 0x262: { // MD MS RS CT AJ BC: 32 04 1F 05 3C 0C
 }
 case 0x263: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x264: { // MD MS RS CT AJ BC: 0E 30 22 0A 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if ((!current.addressOffset || !current.addressSegment)) { unsupported("address step before known offset/segment"); }
@@ -5323,12 +5381,13 @@ case 0x264: { // MD MS RS CT AJ BC: 0E 30 22 0A 3C 08
 }
 case 0x265: { // MD MS RS CT AJ BC: 1F 08 30 13 3F 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x230, true, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x266: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -5401,7 +5460,7 @@ case 0x271: { // MD MS RS CT AJ BC: 1F 1F 1F 17 3C 00
 case 0x272: { // MD MS RS CT AJ BC: 19 17 28 00 6B 00
     const auto mBus = readSource(0x17u);
     {
-        if (const auto target = coprocessorProtection(0x28u, mBus, false)) { nextPc = *target; }
+        if (!applyCoprocessorProtection(0x28u, mBus, false, nextPc)) { return MicrostepResult::Waiting; }
         current.protectionOperation = 0x28u;
         executionWidthOverride = 16;
     }
@@ -5434,7 +5493,7 @@ case 0x275: { // MD MS RS CT AJ BC: 11 1F 1F 00 3C 00
 case 0x276: { // MD MS RS CT AJ BC: 19 17 28 00 6B 00
     const auto mBus = readSource(0x17u);
     {
-        if (const auto target = coprocessorProtection(0x28u, mBus, false)) { nextPc = *target; }
+        if (!applyCoprocessorProtection(0x28u, mBus, false, nextPc)) { return MicrostepResult::Waiting; }
         current.protectionOperation = 0x28u;
         executionWidthOverride = 16;
     }
@@ -5470,7 +5529,7 @@ case 0x279: { // MD MS RS CT AJ BC: 11 1F 1F 00 32 00
 case 0x27A: { // MD MS RS CT AJ BC: 19 17 28 00 6B 00
     const auto mBus = readSource(0x17u);
     {
-        if (const auto target = coprocessorProtection(0x28u, mBus, false)) { nextPc = *target; }
+        if (!applyCoprocessorProtection(0x28u, mBus, false, nextPc)) { return MicrostepResult::Waiting; }
         current.protectionOperation = 0x28u;
         executionWidthOverride = 16;
     }
@@ -5498,7 +5557,7 @@ case 0x27D: { // MD MS RS CT AJ BC: 11 1F 1F 00 3C 00
 case 0x27E: { // MD MS RS CT AJ BC: 19 17 29 00 6B 00
     const auto mBus = readSource(0x17u);
     {
-        if (const auto target = coprocessorProtection(0x29u, mBus, false)) { nextPc = *target; }
+        if (!applyCoprocessorProtection(0x29u, mBus, false, nextPc)) { return MicrostepResult::Waiting; }
         current.protectionOperation = 0x29u;
         executionWidthOverride = 16;
     }
@@ -5518,7 +5577,7 @@ case 0x280: { // MD MS RS CT AJ BC: 34 1F 2D 0E 3C 0C
 }
 case 0x281: { // MD MS RS CT AJ BC: 2F 2C 1F 13 3C 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Cu));
     if (instruction.synthesized.immediateStream) { ++immediateCursor; }
     requestedFault = writeBus(pins, readRegister(0x2F), true, false, true);
@@ -5529,12 +5588,12 @@ case 0x282: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 0A
         if ((!instruction.synthesized.coprocessorCommand || (current.protectionOperation != 0x28 && current.protectionOperation != 0x29))) {
             unsupported("BC0A outside the coprocessor command tail unresolved");
         }
-        memory.barrier();
+        if (!memory.barrierReady()) { return MicrostepResult::Waiting; }
     }
     break;
 }
 case 0x283: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 2A 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     sequencerFlags.taskFlagsLoad=false;
     executionWidthOverride = 16;
@@ -5546,7 +5605,7 @@ case 0x284: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 case 0x285: { // MD MS RS CT AJ BC: 19 17 28 00 6B 00
     const auto mBus = readSource(0x17u);
     {
-        if (const auto target = coprocessorProtection(0x28u, mBus, false)) { nextPc = *target; }
+        if (!applyCoprocessorProtection(0x28u, mBus, false, nextPc)) { return MicrostepResult::Waiting; }
         current.protectionOperation = 0x28u;
         executionWidthOverride = 16;
     }
@@ -5642,7 +5701,10 @@ case 0x291: { // MD MS RS CT AJ BC: 12 35 14 00 5E 00
             {
                 if (!current.coprocessorError) { unsupported("coprocessor ERROR input unknown"); }
                 taken = *current.coprocessorError && !(current.protectionOperation==0x28 && sequencerFlags.hardwareEvent);
-                if (taken) { beginCoprocessorFault(0x2A6); }
+                if (taken) {
+                    if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
+                    beginCoprocessorFault(0x2A6);
+                }
             }
             newBranch = branchTo(0x2A6, taken, BranchMode::Conditional);
         }
@@ -5687,7 +5749,7 @@ case 0x296: { // MD MS RS CT AJ BC: 34 10 2D 0E 12 0C
 }
 case 0x297: { // MD MS RS CT AJ BC: 2F 2C 2A 13 55 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Cu);
     newBranch = branchTo(0x282, sequencerFlags.misc2, BranchMode::Conditional);
     prepareCoprocessorOperand();
@@ -5717,7 +5779,7 @@ case 0x299: { // MD MS RS CT AJ BC: 34 2A 24 06 3C 0C
 }
 case 0x29A: { // MD MS RS CT AJ BC: 2F 0D 1F 13 3C 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Du));
     requestedFault = writeBus(pins, readRegister(0x2F), true, false, true);
     break;
@@ -5728,7 +5790,7 @@ case 0x29B: { // MD MS RS CT AJ BC: 1F 1F 05 00 51 0C
 }
 case 0x29C: { // MD MS RS CT AJ BC: 2F 09 1F 13 3C 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x09u));
     requestedFault = writeBus(pins, readRegister(0x2F), true, false, true);
     break;
@@ -5738,7 +5800,7 @@ case 0x29D: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 0C
 }
 case 0x29E: { // MD MS RS CT AJ BC: 2F 12 1F 13 3C 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x12u));
     requestedFault = writeBus(pins, readRegister(0x2F), true, false, true);
     break;
@@ -5748,7 +5810,7 @@ case 0x29F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 0C
 }
 case 0x2A0: { // MD MS RS CT AJ BC: 2F 3A 1F 13 3C 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x3Au));
     requestedFault = writeBus(pins, readRegister(0x2F), true, false, true);
     break;
@@ -5758,7 +5820,7 @@ case 0x2A1: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 0A
         if ((!instruction.synthesized.coprocessorCommand || (current.protectionOperation != 0x28 && current.protectionOperation != 0x29))) {
             unsupported("BC0A outside the coprocessor command tail unresolved");
         }
-        memory.barrier();
+        if (!memory.barrierReady()) { return MicrostepResult::Waiting; }
     }
     break;
 }
@@ -5846,7 +5908,7 @@ case 0x2AC: { // MD MS RS CT AJ BC: 32 04 37 06 3C 0C
 case 0x2AD: { // MD MS RS CT AJ BC: 19 17 29 00 6B 00
     const auto mBus = readSource(0x17u);
     {
-        if (const auto target = coprocessorProtection(0x29u, mBus, false)) { nextPc = *target; }
+        if (!applyCoprocessorProtection(0x29u, mBus, false, nextPc)) { return MicrostepResult::Waiting; }
         current.protectionOperation = 0x29u;
         executionWidthOverride = 16;
     }
@@ -5915,7 +5977,10 @@ case 0x2B5: { // MD MS RS CT AJ BC: 11 2A 30 00 5E 00
             {
                 if (!current.coprocessorError) { unsupported("coprocessor ERROR input unknown"); }
                 taken = *current.coprocessorError && !(current.protectionOperation==0x28 && sequencerFlags.hardwareEvent);
-                if (taken) { beginCoprocessorFault(0x2A6); }
+                if (taken) {
+                    if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
+                    beginCoprocessorFault(0x2A6);
+                }
             }
             newBranch = branchTo(0x2A6, taken, BranchMode::Conditional);
         }
@@ -5940,7 +6005,7 @@ case 0x2B6: { // MD MS RS CT AJ BC: 34 11 24 05 08 0D
 }
 case 0x2B7: { // MD MS RS CT AJ BC: 2F 2C 22 13 5A 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Cu);
     newBranch = branchTo(0x29A, true, BranchMode::Exclusive);
     writeDestination(0x2Fu, mBus);
@@ -5962,7 +6027,7 @@ case 0x2B8: { // MD MS RS CT AJ BC: 34 2A 1F 05 31 0D
 case 0x2B9: { // MD MS RS CT AJ BC: 19 17 2A 00 6B 00
     const auto mBus = readSource(0x17u);
     {
-        if (const auto target = coprocessorProtection(0x2Au, mBus, false)) { nextPc = *target; }
+        if (!applyCoprocessorProtection(0x2Au, mBus, false, nextPc)) { return MicrostepResult::Waiting; }
         current.protectionOperation = 0x2Au;
     }
     writeDestination(0x19u, mBus);
@@ -6017,7 +6082,10 @@ case 0x2C0: { // MD MS RS CT AJ BC: 1F 1F 25 00 5E 00
             {
                 if (!current.coprocessorError) { unsupported("coprocessor ERROR input unknown"); }
                 taken = *current.coprocessorError && !(current.protectionOperation==0x28 && sequencerFlags.hardwareEvent);
-                if (taken) { beginCoprocessorFault(0x2A6); }
+                if (taken) {
+                    if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
+                    beginCoprocessorFault(0x2A6);
+                }
             }
             newBranch = branchTo(0x2A6, taken, BranchMode::Conditional);
         }
@@ -6040,7 +6108,7 @@ case 0x2C3: { // MD MS RS CT AJ BC: 1F 1F 1F 00 31 00
 case 0x2C4: { // MD MS RS CT AJ BC: 19 17 29 00 6B 00
     const auto mBus = readSource(0x17u);
     {
-        if (const auto target = coprocessorProtection(0x29u, mBus, true)) { nextPc = *target; }
+        if (!applyCoprocessorProtection(0x29u, mBus, true, nextPc)) { return MicrostepResult::Waiting; }
         current.protectionOperation = 0x29u;
         executionWidthOverride = 16;
     }
@@ -6102,7 +6170,7 @@ case 0x2CB: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x2CC: { // MD MS RS CT AJ BC: 2F 2C 1F 13 3C 1A
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Cu));
     if (instruction.synthesized.immediateStream) { ++immediateCursor; }
     requestedFault = writeBus(pins, readRegister(0x2F), true, false, true);
@@ -6114,7 +6182,7 @@ case 0x2CD: { // MD MS RS CT AJ BC: 1F 1F 04 00 51 0C
 }
 case 0x2CE: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 11
     const auto pins = portAddress();
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, true, false);
     break;
 }
@@ -6127,13 +6195,15 @@ case 0x2CF: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
     break;
 }
 case 0x2D0: { // MD MS RS CT AJ BC: 1F 1F 31 00 5A 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     newBranch = branchTo(0x2C2, true, BranchMode::Exclusive);
     break;
 }
 case 0x2D1: { // MD MS RS CT AJ BC: 1F 1F 1F 17 2A 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     if (!pendingBranch) { unsupported("conditional completion without a known branch outcome"); }
     requestCompletion = retireWhen((pendingBranch && pendingBranch->taken));
@@ -6143,10 +6213,11 @@ case 0x2D1: { // MD MS RS CT AJ BC: 1F 1F 1F 17 2A 16
     break;
 }
 case 0x2D2: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x2D3: { // MD MS RS CT AJ BC: 00 30 2E 00 5A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     newBranch = branchTo(0x2C2, true, BranchMode::Exclusive);
     writeDestination(0x00u, reply);
@@ -6220,7 +6291,7 @@ case 0x2DA: { // MD MS RS CT AJ BC: 1F 09 01 00 3F 00
 }
 case 0x2DB: { // MD MS RS CT AJ BC: 2F 0E 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -6308,7 +6379,7 @@ case 0x2E3: { // MD MS RS CT AJ BC: 32 04 3C 06 08 0C
 }
 case 0x2E4: { // MD MS RS CT AJ BC: 2F 07 26 00 3A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x07u);
     {
         current.regs[0x2D]=data::constants[(0x26u&31)^data::constant_index_xor];
@@ -6329,7 +6400,7 @@ case 0x2E5: { // MD MS RS CT AJ BC: 1F 1F 22 0A 3C 0C
 }
 case 0x2E6: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -6362,7 +6433,7 @@ case 0x2E7: { // MD MS RS CT AJ BC: 1F 1F 3F 02 45 0C
 }
 case 0x2E8: { // MD MS RS CT AJ BC: 2F 3C 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     {
@@ -6406,7 +6477,7 @@ case 0x2EA: { // MD MS RS CT AJ BC: 32 04 2F 06 08 0C
 }
 case 0x2EB: { // MD MS RS CT AJ BC: 1F 1F 27 00 3A 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         current.regs[0x2D]=data::constants[(0x27u&31)^data::constant_index_xor];
         current.regKnownMasks[0x2D]=0xFFFF;
@@ -6423,7 +6494,7 @@ case 0x2EC: { // MD MS RS CT AJ BC: 1F 04 1F 05 3C 0C
 }
 case 0x2ED: { // MD MS RS CT AJ BC: 1F 2A 22 00 08 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (operandWidth() != 16) { unsupported("fixed ADD byte-width qualification unresolved"); }
         const uint16_t left = readSource(0x2Au).require(0xFFFF);
@@ -6435,6 +6506,7 @@ case 0x2ED: { // MD MS RS CT AJ BC: 1F 2A 22 00 08 15
     break;
 }
 case 0x2EE: { // MD MS RS CT AJ BC: 10 30 22 0A 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if ((!current.addressOffset || !current.addressSegment)) { unsupported("address step before known offset/segment"); }
@@ -6448,7 +6520,7 @@ case 0x2EE: { // MD MS RS CT AJ BC: 10 30 22 0A 3C 08
 }
 case 0x2EF: { // MD MS RS CT AJ BC: 00 10 3F 13 4A 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x10u);
     {
         {
@@ -6466,6 +6538,7 @@ case 0x2EF: { // MD MS RS CT AJ BC: 00 10 3F 13 4A 15
     break;
 }
 case 0x2F0: { // MD MS RS CT AJ BC: 3C 30 1F 02 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if ((!current.addressOffset || !current.addressSegment)) { unsupported("address step before known offset/segment"); }
@@ -6492,6 +6565,7 @@ case 0x2F1: { // MD MS RS CT AJ BC: 04 2A 1F 1F 36 00
     break;
 }
 case 0x2F2: { // MD MS RS CT AJ BC: 3C 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x3Cu, reply);
     {
@@ -6526,7 +6600,7 @@ case 0x2F3: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x2F4: { // MD MS RS CT AJ BC: 2F 2C 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Cu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -6602,7 +6676,7 @@ case 0x2FC: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x2FD: { // MD MS RS CT AJ BC: 18 2C 28 13 3A 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Cu);
     {
         current.regs[0x2D]=data::constants[(0x28u&31)^data::constant_index_xor];
@@ -6626,6 +6700,7 @@ case 0x2FF: { // MD MS RS CT AJ BC: 1F 1F 38 00 5A 00
     break;
 }
 case 0x300: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -6660,7 +6735,7 @@ case 0x302: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x303: { // MD MS RS CT AJ BC: 2F 05 0A 13 44 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x05u);
     {
         {
@@ -6721,7 +6796,7 @@ case 0x306: { // MD MS RS CT AJ BC: 32 05 37 06 08 0C
 }
 case 0x307: { // MD MS RS CT AJ BC: 12 2A 1F 00 3B 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -6755,7 +6830,8 @@ case 0x308: { // MD MS RS CT AJ BC: 32 10 37 06 08 0C
 }
 case 0x309: { // MD MS RS CT AJ BC: 10 2A 3D 00 49 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     const auto mBus = readSource(0x2Au);
     {
@@ -6774,6 +6850,7 @@ case 0x309: { // MD MS RS CT AJ BC: 10 2A 3D 00 49 16
     break;
 }
 case 0x30A: { // MD MS RS CT AJ BC: 32 12 37 06 08 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     {
         if (operandWidth() != 16) { unsupported("stack address requires word width"); }
@@ -6823,7 +6900,7 @@ case 0x30C: { // MD MS RS CT AJ BC: 32 10 37 06 08 0C
 }
 case 0x30D: { // MD MS RS CT AJ BC: 2F 11 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x11u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -6898,7 +6975,7 @@ case 0x314: { // MD MS RS CT AJ BC: 32 05 22 05 08 0C
 }
 case 0x315: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
@@ -6912,6 +6989,7 @@ case 0x317: { // MD MS RS CT AJ BC: 04 2A 1F 1F 3C 00
     break;
 }
 case 0x318: { // MD MS RS CT AJ BC: 05 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x05u, reply);
     acceptOperand(reply);
@@ -6976,7 +7054,8 @@ case 0x31F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x320: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3B 12
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -6986,6 +7065,7 @@ case 0x320: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3B 12
     break;
 }
 case 0x321: { // MD MS RS CT AJ BC: 35 06 1F 05 05 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     const auto mBus = readSource(0x06u);
     {
@@ -7000,7 +7080,7 @@ case 0x321: { // MD MS RS CT AJ BC: 35 06 1F 05 05 09
 }
 case 0x322: { // MD MS RS CT AJ BC: 06 2A 3D 00 47 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     std::optional<Event> sampledEvent;
     {
@@ -7037,7 +7117,8 @@ case 0x323: { // MD MS RS CT AJ BC: 34 02 1F 05 3C 0C
 }
 case 0x324: { // MD MS RS CT AJ BC: 01 2D 1F 13 3B 12
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     const auto mBus = readSource(0x2Du);
     {
@@ -7049,6 +7130,7 @@ case 0x324: { // MD MS RS CT AJ BC: 01 2D 1F 13 3B 12
     break;
 }
 case 0x325: { // MD MS RS CT AJ BC: 1F 1F 1F 10 3C 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     std::optional<Event> sampledEvent;
     {
@@ -7133,7 +7215,8 @@ case 0x32F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x330: { // MD MS RS CT AJ BC: 07 2A 1F 00 3B 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     const auto mBus = readSource(0x2Au);
     {
@@ -7145,6 +7228,7 @@ case 0x330: { // MD MS RS CT AJ BC: 07 2A 1F 00 3B 16
     break;
 }
 case 0x331: { // MD MS RS CT AJ BC: 34 02 1F 05 3C 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     {
         Sample m=readSource(0x02u);
@@ -7155,7 +7239,7 @@ case 0x331: { // MD MS RS CT AJ BC: 34 02 1F 05 3C 09
 }
 case 0x332: { // MD MS RS CT AJ BC: 1F 1F 3D 00 47 11
     const auto pins = portAddress();
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     std::optional<Event> sampledEvent;
     {
         if (current.repeatControlActive != true) { unsupported("repeat control before committed setup"); }
@@ -7194,7 +7278,8 @@ case 0x333: { // MD MS RS CT AJ BC: 30 07 1F 05 05 0C
 }
 case 0x334: { // MD MS RS CT AJ BC: 01 2D 1F 13 3B 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     const auto mBus = readSource(0x2Du);
     {
@@ -7206,6 +7291,7 @@ case 0x334: { // MD MS RS CT AJ BC: 01 2D 1F 13 3B 16
     break;
 }
 case 0x335: { // MD MS RS CT AJ BC: 07 2A 1F 10 3C 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     const auto mBus = readSource(0x2Au);
     std::optional<Event> sampledEvent;
@@ -7251,7 +7337,7 @@ case 0x339: { // MD MS RS CT AJ BC: 35 06 1F 05 05 0C
 }
 case 0x33A: { // MD MS RS CT AJ BC: 06 2A 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x06u, readSource(0x2Au));
     requestedFault = readBus(pins, false, true);
     break;
@@ -7266,13 +7352,15 @@ case 0x33B: { // MD MS RS CT AJ BC: 34 02 1F 05 3C 0C
 }
 case 0x33C: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 12
     const auto pins = portAddress();
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     requestedFault = writeBus(pins, output, true, true, true);
     break;
 }
 case 0x33D: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     break;
 }
@@ -7286,7 +7374,7 @@ case 0x33E: { // MD MS RS CT AJ BC: 34 02 1F 05 3C 0C
 }
 case 0x33F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 11
     const auto pins = portAddress();
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, true, true);
     break;
 }
@@ -7303,6 +7391,7 @@ case 0x340: { // MD MS RS CT AJ BC: 30 07 1F 05 05 0C
     break;
 }
 case 0x341: { // MD MS RS CT AJ BC: 07 2A 36 00 5A 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     const auto mBus = readSource(0x2Au);
     newBranch = branchTo(0x338, true, BranchMode::Exclusive);
@@ -7311,7 +7400,8 @@ case 0x341: { // MD MS RS CT AJ BC: 07 2A 36 00 5A 09
 }
 case 0x342: { // MD MS RS CT AJ BC: 1F 1F 1F 17 3C 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     if (!pendingBranch) { unsupported("conditional completion without a known branch outcome"); }
     requestCompletion = retireWhen((pendingBranch && pendingBranch->taken));
@@ -7328,7 +7418,7 @@ case 0x343: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x344: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -7343,11 +7433,12 @@ case 0x345: { // MD MS RS CT AJ BC: 1F 1F 22 0A 3C 0C
 }
 case 0x346: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x347: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -7363,6 +7454,7 @@ case 0x348: { // MD MS RS CT AJ BC: 1F 3F 0A 00 0C 00
     break;
 }
 case 0x349: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -7445,7 +7537,7 @@ case 0x351: { // MD MS RS CT AJ BC: 32 04 37 06 3C 0C
 }
 case 0x352: { // MD MS RS CT AJ BC: 2F 0E 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -7515,7 +7607,7 @@ case 0x358: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x359: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
@@ -7547,12 +7639,14 @@ case 0x35A: { // MD MS RS CT AJ BC: 2A 1A 11 0D 3C 0D
     break;
 }
 case 0x35B: { // MD MS RS CT AJ BC: 1F 30 1F 1F 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     acceptOperand(reply);
     break;
 }
 case 0x35C: { // MD MS RS CT AJ BC: 1F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     acceptOperand(reply);
     break;
@@ -7566,6 +7660,7 @@ case 0x35D: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x35E: { // MD MS RS CT AJ BC: 1B 30 09 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -7608,6 +7703,7 @@ case 0x362: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x363: { // MD MS RS CT AJ BC: 1B 30 09 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -7642,6 +7738,7 @@ case 0x366: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x367: { // MD MS RS CT AJ BC: 1B 30 0A 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -7663,7 +7760,7 @@ case 0x369: { // MD MS RS CT AJ BC: 3E 10 1F 00 3C 00
 }
 case 0x36A: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
@@ -7681,6 +7778,7 @@ case 0x36B: { // MD MS RS CT AJ BC: 0B 1A 2D 0D 3C 0D
     break;
 }
 case 0x36C: { // MD MS RS CT AJ BC: 1F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     acceptOperand(reply);
     break;
@@ -7692,6 +7790,7 @@ case 0x36D: { // MD MS RS CT AJ BC: 3E 10 1F 1F 3C 00
     break;
 }
 case 0x36E: { // MD MS RS CT AJ BC: 1F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     acceptOperand(reply);
     break;
@@ -7705,6 +7804,7 @@ case 0x36F: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x370: { // MD MS RS CT AJ BC: 1B 30 0B 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -7726,7 +7826,7 @@ case 0x372: { // MD MS RS CT AJ BC: 3E 10 1F 00 3C 00
 }
 case 0x373: { // MD MS RS CT AJ BC: 1F 1F 38 13 5A 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x36C, true, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, false);
     break;
@@ -7780,7 +7880,7 @@ case 0x379: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x37A: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -7795,11 +7895,12 @@ case 0x37B: { // MD MS RS CT AJ BC: 1F 1F 24 0A 3C 0C
 }
 case 0x37C: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x37D: { // MD MS RS CT AJ BC: 10 30 37 0A 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if ((!current.addressOffset || !current.addressSegment)) { unsupported("address step before known offset/segment"); }
@@ -7813,11 +7914,12 @@ case 0x37D: { // MD MS RS CT AJ BC: 10 30 37 0A 3C 08
 }
 case 0x37E: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x37F: { // MD MS RS CT AJ BC: 11 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x11u, reply);
     acceptOperand(reply);
@@ -7868,6 +7970,7 @@ case 0x382: { // MD MS RS CT AJ BC: 1F 1F 1F 1F 3C 00
     break;
 }
 case 0x383: { // MD MS RS CT AJ BC: 1F 30 10 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if ((!current.selectedCache || *current.selectedCache > 7)) {
@@ -7981,7 +8084,7 @@ case 0x38B: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x38C: { // MD MS RS CT AJ BC: 2F 10 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x10u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -7997,7 +8100,7 @@ case 0x38D: { // MD MS RS CT AJ BC: 35 1F 24 0A 3C 0C
 }
 case 0x38E: { // MD MS RS CT AJ BC: 2F 11 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x11u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -8013,7 +8116,7 @@ case 0x38F: { // MD MS RS CT AJ BC: 35 1F 37 0A 3C 0C
 }
 case 0x390: { // MD MS RS CT AJ BC: 2F 12 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x12u);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -8047,7 +8150,7 @@ case 0x393: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x394: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -8069,6 +8172,7 @@ case 0x396: { // MD MS RS CT AJ BC: 1F 12 35 00 3E 00
     break;
 }
 case 0x397: { // MD MS RS CT AJ BC: 1B 30 07 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -8137,6 +8241,7 @@ case 0x39F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
     break;
 }
 case 0x3A0: { // MD MS RS CT AJ BC: 1F 30 1F 1F 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     acceptOperand(reply);
@@ -8179,7 +8284,7 @@ case 0x3A3: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3A4: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -8201,6 +8306,7 @@ case 0x3A6: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x3A7: { // MD MS RS CT AJ BC: 1B 30 01 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -8291,7 +8397,7 @@ case 0x3B2: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3B3: { // MD MS RS CT AJ BC: 2F 0C 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Cu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -8324,7 +8430,7 @@ case 0x3B7: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3B8: { // MD MS RS CT AJ BC: 2F 0F 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Fu);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -8344,7 +8450,7 @@ case 0x3BA: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3BB: { // MD MS RS CT AJ BC: 1F 0F 16 13 3E 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (unsigned(pc) + 2 >= MicrocodeSize) { unsupported("call continuation outside ROM"); }
         returnAddress = uint16_t(pc + 2);
@@ -8395,7 +8501,7 @@ case 0x3C1: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3C2: { // MD MS RS CT AJ BC: 1F 0F 16 13 3E 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (unsigned(pc) + 2 >= MicrocodeSize) { unsupported("call continuation outside ROM"); }
         returnAddress = uint16_t(pc + 2);
@@ -8446,7 +8552,7 @@ case 0x3C8: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3C9: { // MD MS RS CT AJ BC: 1F 0F 16 13 3E 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (unsigned(pc) + 2 >= MicrocodeSize) { unsupported("call continuation outside ROM"); }
         returnAddress = uint16_t(pc + 2);
@@ -8499,7 +8605,7 @@ case 0x3CF: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3D0: { // MD MS RS CT AJ BC: 1F 0F 16 13 3E 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (unsigned(pc) + 2 >= MicrocodeSize) { unsupported("call continuation outside ROM"); }
         returnAddress = uint16_t(pc + 2);
@@ -8547,6 +8653,7 @@ case 0x3D6: { // MD MS RS CT AJ BC: 1F 1F 02 00 5A 00
     break;
 }
 case 0x3D7: { // MD MS RS CT AJ BC: 1B 30 08 00 6A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -8578,7 +8685,7 @@ case 0x3D9: { // MD MS RS CT AJ BC: 37 1B 24 06 3C 0C
 case 0x3DA: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 17
     const bool queryRead = true;
     const auto pins = queryRead ? busAddress(false) : AddressResult{};
-    if (queryRead) { checkTransfer(pins, false); }
+    if (queryRead && !canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     if (queryRead) {
         if (pins.fault && pins.fault->kind == ProtectionFaultKind::GeneralSelector) {
             nextPc = rejectDescriptorQuery();
@@ -8600,7 +8707,7 @@ case 0x3DB: { // MD MS RS CT AJ BC: 37 1B 1F 05 3C 0C
 case 0x3DC: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 17
     const bool queryRead = !sequencerFlags.protectionQueryFailed;
     const auto pins = queryRead ? busAddress(false) : AddressResult{};
-    if (queryRead) { checkTransfer(pins, false); }
+    if (queryRead && !canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     if (queryRead) {
         if (pins.fault && pins.fault->kind == ProtectionFaultKind::GeneralSelector) {
             nextPc = rejectDescriptorQuery();
@@ -8610,6 +8717,7 @@ case 0x3DC: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 17
     break;
 }
 case 0x3DD: { // MD MS RS CT AJ BC: 19 30 30 00 68 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x19u, reply);
     {
@@ -8633,6 +8741,7 @@ case 0x3DF: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
     break;
 }
 case 0x3E0: { // MD MS RS CT AJ BC: 1F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     acceptOperand(reply);
     break;
@@ -8707,7 +8816,7 @@ case 0x3E7: { // MD MS RS CT AJ BC: 1F 1F 3F 00 46 00
     break;
 }
 case 0x3E8: { // MD MS RS CT AJ BC: 34 1F 37 04 2C 0D
-    memory.discardReadyResponses();
+    if (!memory.tryDiscardReadyResponses()) { return MicrostepResult::Waiting; }
     if (!sequencerFlags.protectionQueryFailed) { unsupported("query acknowledgement without a PLA rejection"); }
     if ((!faultDelivery && false)) {
         if ((((!current.divideContext || (current.divideContext->width!=8 && current.divideContext->width!=16)) || current.divideContext->phase!=DividePhase::FaultRequested) || !current.divideContext->trialFlags)) { unsupported("fault preparation without known arithmetic-fault status"); }
@@ -8754,7 +8863,7 @@ case 0x3EB: { // MD MS RS CT AJ BC: 19 3F 2E 00 6E 00
     break;
 }
 case 0x3EC: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x3ED: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
@@ -8784,7 +8893,7 @@ case 0x3EE: { // MD MS RS CT AJ BC: 19 3E 26 00 6A 00
     break;
 }
 case 0x3EF: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x3F0: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
@@ -8827,7 +8936,7 @@ case 0x3F4: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3F5: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
@@ -8835,6 +8944,7 @@ case 0x3F6: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
     break;
 }
 case 0x3F7: { // MD MS RS CT AJ BC: 19 30 26 00 6A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x19u, reply);
     {
@@ -8859,7 +8969,7 @@ case 0x3F7: { // MD MS RS CT AJ BC: 19 30 26 00 6A 0B
     break;
 }
 case 0x3F8: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x3F9: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
@@ -8872,7 +8982,7 @@ case 0x3F9: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3FA: { // MD MS RS CT AJ BC: 2F 19 1F 1F 29 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x19u);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     {
@@ -8912,15 +9022,16 @@ case 0x3FD: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x3FE: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x3FF: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x400: { // MD MS RS CT AJ BC: 10 30 1F 1F 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x10u, reply);
@@ -8967,7 +9078,7 @@ case 0x406: { // MD MS RS CT AJ BC: 35 3B 1F 06 3C 0C
 }
 case 0x407: { // MD MS RS CT AJ BC: 2F 17 1F 1F 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x17u);
     requestCompletion = retireWhen((!pendingBranch || pendingBranch->returning || !pendingBranch->taken));
     writeDestination(0x2Fu, mBus);
@@ -9076,7 +9187,7 @@ case 0x416: { // MD MS RS CT AJ BC: 34 1F 38 0E 3C 0C
 }
 case 0x417: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -9092,7 +9203,7 @@ case 0x418: { // MD MS RS CT AJ BC: 34 1F 22 0A 3C 0C
 }
 case 0x419: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -9108,7 +9219,7 @@ case 0x41A: { // MD MS RS CT AJ BC: 34 1F 3F 02 45 0C
 }
 case 0x41B: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -9145,7 +9256,7 @@ case 0x420: { // MD MS RS CT AJ BC: 34 11 3C 09 45 0C
 }
 case 0x421: { // MD MS RS CT AJ BC: 2F 10 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x10u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -9155,7 +9266,7 @@ case 0x422: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 0A
         if ((!instruction.synthesized.coprocessorCommand || (current.protectionOperation != 0x28 && current.protectionOperation != 0x29))) {
             unsupported("BC0A outside the coprocessor command tail unresolved");
         }
-        memory.barrier();
+        if (!memory.barrierReady()) { return MicrostepResult::Waiting; }
     }
     break;
 }
@@ -9164,15 +9275,16 @@ case 0x423: { // MD MS RS CT AJ BC: 34 11 1F 09 3C 0D
 }
 case 0x424: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x425: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x426: { // MD MS RS CT AJ BC: 1F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     acceptOperand(reply);
     break;
@@ -9216,7 +9328,7 @@ case 0x42C: { // MD MS RS CT AJ BC: 34 1F 38 0E 3C 0C
 }
 case 0x42D: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -9225,11 +9337,12 @@ case 0x42E: { // MD MS RS CT AJ BC: 34 1F 22 0A 3C 0C
 }
 case 0x42F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x430: { // MD MS RS CT AJ BC: 3C 30 1F 02 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if ((!current.addressOffset || !current.addressSegment)) { unsupported("address step before known offset/segment"); }
@@ -9248,11 +9361,12 @@ case 0x430: { // MD MS RS CT AJ BC: 3C 30 1F 02 3C 08
 }
 case 0x431: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x432: { // MD MS RS CT AJ BC: 00 30 3E 02 49 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         {
@@ -9287,7 +9401,7 @@ case 0x433: { // MD MS RS CT AJ BC: 3C 00 1F 00 3C 00
 }
 case 0x434: { // MD MS RS CT AJ BC: 1F 1F 2A 00 3A 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         current.regs[0x2D]=data::constants[(0x2Au&31)^data::constant_index_xor];
         current.regKnownMasks[0x2D]=0xFFFF;
@@ -9296,6 +9410,7 @@ case 0x434: { // MD MS RS CT AJ BC: 1F 1F 2A 00 3A 15
     break;
 }
 case 0x435: { // MD MS RS CT AJ BC: 00 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x00u, reply);
     acceptOperand(reply);
@@ -9320,7 +9435,7 @@ case 0x439: { // MD MS RS CT AJ BC: 34 11 22 06 3C 0C
 }
 case 0x43A: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3B 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
         current.regKnownMasks[0x2D] = 0xFFFF;
@@ -9379,7 +9494,7 @@ case 0x43F: { // MD MS RS CT AJ BC: 19 35 27 00 69 00
     break;
 }
 case 0x440: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x441: { // MD MS RS CT AJ BC: 1F 1F 2D 04 3C 0D
@@ -9398,7 +9513,7 @@ case 0x442: { // MD MS RS CT AJ BC: 19 35 2C 00 69 00
     unsupported("unimplemented microinstruction combination at 442");
 }
 case 0x443: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x444: { // MD MS RS CT AJ BC: 1F 1F 21 04 26 0D
@@ -9505,7 +9620,7 @@ case 0x452: { // MD MS RS CT AJ BC: 19 1A 24 13 69 13
     break;
 }
 case 0x453: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x454: { // MD MS RS CT AJ BC: 0D 10 1F 1F 3C 00
@@ -9527,6 +9642,7 @@ case 0x456: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x457: { // MD MS RS CT AJ BC: 1B 30 00 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -9546,7 +9662,7 @@ case 0x459: { // MD MS RS CT AJ BC: 31 11 2B 0D 3C 0D
 }
 case 0x45A: { // MD MS RS CT AJ BC: 2F 0B 30 00 3A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Bu);
     {
         current.regs[0x2D]=data::constants[(0x30u&31)^data::constant_index_xor];
@@ -9573,7 +9689,7 @@ case 0x45B: { // MD MS RS CT AJ BC: 1A 0F 37 0A 34 0C
 }
 case 0x45C: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -9606,7 +9722,7 @@ case 0x45D: { // MD MS RS CT AJ BC: 1F 1F 3F 02 45 0C
 }
 case 0x45E: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -9638,7 +9754,7 @@ case 0x45F: { // MD MS RS CT AJ BC: 1F 1F 03 02 4C 0C
 }
 case 0x460: { // MD MS RS CT AJ BC: 2F 0E 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -9655,7 +9771,7 @@ case 0x461: { // MD MS RS CT AJ BC: 1F 1F 0A 02 5A 0C
 }
 case 0x462: { // MD MS RS CT AJ BC: 2F 2E 1F 00 22 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Eu);
     {
         trapOnEntry = false;
@@ -9679,7 +9795,7 @@ case 0x463: { // MD MS RS CT AJ BC: 1F 1F 08 02 5A 0C
 }
 case 0x464: { // MD MS RS CT AJ BC: 2F 0D 1F 00 22 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Du);
     {
         trapOnEntry = false;
@@ -9705,7 +9821,7 @@ case 0x466: { // MD MS RS CT AJ BC: 19 1A 01 00 6E 00
     break;
 }
 case 0x467: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x468: { // MD MS RS CT AJ BC: 19 10 1F 00 3C 00
@@ -9713,7 +9829,7 @@ case 0x468: { // MD MS RS CT AJ BC: 19 10 1F 00 3C 00
     break;
 }
 case 0x469: { // MD MS RS CT AJ BC: 37 1B 24 06 30 0F
-    if (memory.pending()) { (void)memory.peek(); }
+    if (memory.pending() && !memory.responseReady()) { return MicrostepResult::Waiting; }
     {
         const uint16_t selector=readSource(0x1A).require(0xFFFF);
         const unsigned offset=(selector&0xFFF8)+(readRSource(0x24u).require(0xFFFF));
@@ -9727,7 +9843,7 @@ case 0x469: { // MD MS RS CT AJ BC: 37 1B 24 06 30 0F
 }
 case 0x46A: { // MD MS RS CT AJ BC: 2F 19 2F 00 54 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x19u);
     if (((!faultDelivery && !sequencerFlags.privilegeFaultQualified) && !sequencerFlags.taskSwitchActive)) {
         unsupported("fault cleanup control outside owned fault delivery unresolved");
@@ -9780,6 +9896,7 @@ case 0x46D: { // MD MS RS CT AJ BC: 1F 11 3E 0D 3C 0D
     break;
 }
 case 0x46E: { // MD MS RS CT AJ BC: 1F 30 3C 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     if ((!(readSource(0x17).require(1)&1) && false)) {
         unsupported("fixed upper/limit cache publication in real mode unresolved");
@@ -9820,7 +9937,7 @@ case 0x470: { // MD MS RS CT AJ BC: 38 1F 1F 0E 3C 0C
 }
 case 0x471: { // MD MS RS CT AJ BC: 2F 0F 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Fu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -9834,7 +9951,7 @@ case 0x472: { // MD MS RS CT AJ BC: 38 1F 34 0E 3C 0C
 }
 case 0x473: { // MD MS RS CT AJ BC: 1F 1F 31 00 3A 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         current.regs[0x2D]=data::constants[(0x31u&31)^data::constant_index_xor];
         current.regKnownMasks[0x2D]=0xFFFF;
@@ -9857,7 +9974,7 @@ case 0x474: { // MD MS RS CT AJ BC: 38 1F 37 0A 34 0C
 }
 case 0x475: { // MD MS RS CT AJ BC: 1F 1F 3F 00 45 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         {
             bool taken = false;
@@ -9873,6 +9990,7 @@ case 0x475: { // MD MS RS CT AJ BC: 1F 1F 3F 00 45 15
     break;
 }
 case 0x476: { // MD MS RS CT AJ BC: 3C 30 1F 02 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if ((!current.addressOffset || !current.addressSegment)) { unsupported("address step before known offset/segment"); }
@@ -9895,7 +10013,7 @@ case 0x477: { // MD MS RS CT AJ BC: 1F 1F 1F 00 2B 00
 }
 case 0x478: { // MD MS RS CT AJ BC: 19 09 2E 00 6E 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x09u);
     writeDestination(0x19u, mBus);
     {
@@ -9909,6 +10027,7 @@ case 0x478: { // MD MS RS CT AJ BC: 19 09 2E 00 6E 15
     break;
 }
 case 0x479: { // MD MS RS CT AJ BC: 0E 30 03 00 4D 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         {
@@ -9941,6 +10060,7 @@ case 0x47B: { // MD MS RS CT AJ BC: 0F 2A 06 00 5A 00
     break;
 }
 case 0x47C: { // MD MS RS CT AJ BC: 0D 30 1F 00 21 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         const uint16_t mask=0x4000;
@@ -9963,18 +10083,20 @@ case 0x47D: { // MD MS RS CT AJ BC: 37 1B 24 06 3C 0C
 }
 case 0x47E: { // MD MS RS CT AJ BC: 0F 2A 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x0Fu, readSource(0x2Au));
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x47F: { // MD MS RS CT AJ BC: 0D 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x0Du, reply);
     acceptOperand(reply);
     break;
 }
 case 0x480: { // MD MS RS CT AJ BC: 1F 30 3B 00 07 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (operandWidth() != 16) { unsupported("fixed AND byte-width qualification unresolved"); }
@@ -9988,7 +10110,7 @@ case 0x480: { // MD MS RS CT AJ BC: 1F 30 3B 00 07 08
 }
 case 0x481: { // MD MS RS CT AJ BC: 2F 2A 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Au));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -10020,7 +10142,7 @@ case 0x484: { // MD MS RS CT AJ BC: 1F 2A 1F 00 1B 00
     break;
 }
 case 0x485: { // MD MS RS CT AJ BC: 1F 2A 1F 00 1B 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     {
         {
             if (operandWidth()!=16) { unsupported("noniterating double-register shift width unresolved"); }
@@ -10353,7 +10475,7 @@ case 0x4A1: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x4A2: { // MD MS RS CT AJ BC: 2F 15 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x15u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -10389,7 +10511,7 @@ case 0x4A6: { // MD MS RS CT AJ BC: 37 1B 24 06 3C 0E
 }
 case 0x4A7: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -10405,11 +10527,12 @@ case 0x4A8: { // MD MS RS CT AJ BC: 37 1B 1F 05 3C 0C
 }
 case 0x4A9: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x4AA: { // MD MS RS CT AJ BC: 19 30 10 00 68 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x19u, reply);
     {
@@ -10431,7 +10554,8 @@ case 0x4AB: { // MD MS RS CT AJ BC: 37 1B 22 06 3C 0C
 }
 case 0x4AC: { // MD MS RS CT AJ BC: 11 30 1F 00 3C 1D
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x11u, reply);
     requestedFault = readBus(pins, false, true);
@@ -10463,7 +10587,7 @@ case 0x4AE: { // MD MS RS CT AJ BC: 1F 1F 2F 00 6E 00
     break;
 }
 case 0x4AF: { // MD MS RS CT AJ BC: 1F 17 11 00 3F 07
-    memory.checkAbortResponses();
+    if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x5D1, true, BranchMode::Exclusive);
     abortFaultTransfer();
     break;
@@ -10473,7 +10597,7 @@ case 0x4B0: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x4B1: { // MD MS RS CT AJ BC: 2F 19 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x19u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -10504,6 +10628,7 @@ case 0x4B2: { // MD MS RS CT AJ BC: 1F 19 11 0D 3C 0D
     break;
 }
 case 0x4B3: { // MD MS RS CT AJ BC: 1F 30 10 0D 3D 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (!returnAddress) { unsupported("return requires a known committed-call continuation"); }
@@ -10559,7 +10684,7 @@ case 0x4B5: { // MD MS RS CT AJ BC: 37 1B 24 06 3C 0C
 }
 case 0x4B6: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -10575,11 +10700,12 @@ case 0x4B7: { // MD MS RS CT AJ BC: 37 1B 1F 05 3C 0C
 }
 case 0x4B8: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x4B9: { // MD MS RS CT AJ BC: 19 30 10 00 68 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x19u, reply);
     {
@@ -10601,7 +10727,8 @@ case 0x4BA: { // MD MS RS CT AJ BC: 37 1B 22 06 3C 0C
 }
 case 0x4BB: { // MD MS RS CT AJ BC: 11 30 32 13 5A 1D
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     newBranch = branchTo(0x4AE, true, BranchMode::Exclusive);
     writeDestination(0x11u, reply);
@@ -10614,11 +10741,12 @@ case 0x4BC: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x4BD: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x4BE: { // MD MS RS CT AJ BC: 1F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     acceptOperand(reply);
     break;
@@ -10634,6 +10762,7 @@ case 0x4BF: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3D 00
     break;
 }
 case 0x4C0: { // MD MS RS CT AJ BC: 1F 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     acceptOperand(reply);
     break;
@@ -10655,6 +10784,7 @@ case 0x4C2: { // MD MS RS CT AJ BC: 10 11 23 00 5A 00
     break;
 }
 case 0x4C3: { // MD MS RS CT AJ BC: 1B 30 00 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -10682,6 +10812,7 @@ case 0x4C5: { // MD MS RS CT AJ BC: 10 11 20 00 5A 00
     break;
 }
 case 0x4C6: { // MD MS RS CT AJ BC: 1B 30 00 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -10701,6 +10832,7 @@ case 0x4C7: { // MD MS RS CT AJ BC: 1F 1F 07 08 61 00
     break;
 }
 case 0x4C8: { // MD MS RS CT AJ BC: 1B 30 01 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -10724,7 +10856,7 @@ case 0x4C9: { // MD MS RS CT AJ BC: 37 1B 24 06 3C 0E
 }
 case 0x4CA: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -10740,11 +10872,12 @@ case 0x4CB: { // MD MS RS CT AJ BC: 37 1B 1F 05 3C 0C
 }
 case 0x4CC: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x4CD: { // MD MS RS CT AJ BC: 19 30 30 00 68 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x19u, reply);
     {
@@ -10766,11 +10899,12 @@ case 0x4CE: { // MD MS RS CT AJ BC: 37 1B 22 06 3C 0C
 }
 case 0x4CF: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x4D0: { // MD MS RS CT AJ BC: 11 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x11u, reply);
     acceptOperand(reply);
@@ -10792,7 +10926,7 @@ case 0x4D1: { // MD MS RS CT AJ BC: 1F 1F 2F 00 6E 00
     break;
 }
 case 0x4D2: { // MD MS RS CT AJ BC: 1F 17 11 00 3F 07
-    memory.checkAbortResponses();
+    if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x5D1, true, BranchMode::Exclusive);
     abortFaultTransfer();
     break;
@@ -10822,7 +10956,7 @@ case 0x4D7: { // MD MS RS CT AJ BC: 1F 1F 39 00 69 00
     break;
 }
 case 0x4D8: { // MD MS RS CT AJ BC: 1F 1F 1F 00 32 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     {
         if ((eventDelivery && acknowledgePhase == AckPhase::AwaitPreparation)) {
             acknowledgePhase = AckPhase::Prepared;
@@ -10852,7 +10986,7 @@ case 0x4DA: { // MD MS RS CT AJ BC: 1F 1F 2F 00 6E 00
     break;
 }
 case 0x4DB: { // MD MS RS CT AJ BC: 1F 17 11 00 3F 07
-    memory.checkAbortResponses();
+    if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x5D1, true, BranchMode::Exclusive);
     abortFaultTransfer();
     break;
@@ -10941,7 +11075,7 @@ case 0x4E3: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x4E4: { // MD MS RS CT AJ BC: 2F 09 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x09u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -10964,7 +11098,7 @@ case 0x4E5: { // MD MS RS CT AJ BC: 1F 2A 37 02 08 0C
 }
 case 0x4E6: { // MD MS RS CT AJ BC: 2F 2E 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -11000,6 +11134,7 @@ case 0x4EB: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x4EC: { // MD MS RS CT AJ BC: 1B 30 00 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -11046,7 +11181,7 @@ case 0x4F1: { // MD MS RS CT AJ BC: 1F 1F 1F 00 38 00
 }
 case 0x4F2: { // MD MS RS CT AJ BC: 2F 19 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x19u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -11084,6 +11219,7 @@ case 0x4F6: { // MD MS RS CT AJ BC: 13 1A 1F 00 3C 00
     break;
 }
 case 0x4F7: { // MD MS RS CT AJ BC: 1F 30 37 00 5D 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     newBranch = branchTo(0x4EF, (readSource(0x0E).require(1) & 1) != 0, BranchMode::Conditional);
     acceptOperand(reply);
@@ -11129,7 +11265,7 @@ case 0x4FC: { // MD MS RS CT AJ BC: 38 2A 22 06 30 0C
 }
 case 0x4FD: { // MD MS RS CT AJ BC: 1A 0F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x1Au, readSource(0x0Fu));
     requestedFault = readBus(pins, false, true);
     break;
@@ -11147,7 +11283,7 @@ case 0x4FE: { // MD MS RS CT AJ BC: 18 11 22 0A 3C 0C
 }
 case 0x4FF: { // MD MS RS CT AJ BC: 1F 1F 0E 08 63 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (readSource(0x17).require(1)&1) {
             current.selectedCache=1;
@@ -11161,6 +11297,7 @@ case 0x4FF: { // MD MS RS CT AJ BC: 1F 1F 0E 08 63 15
     break;
 }
 case 0x500: { // MD MS RS CT AJ BC: 14 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x14u, reply);
     acceptOperand(reply);
@@ -11175,6 +11312,7 @@ case 0x501: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x502: { // MD MS RS CT AJ BC: 1B 30 03 00 6A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -11203,7 +11341,7 @@ case 0x503: { // MD MS RS CT AJ BC: 31 14 37 06 38 0C
 }
 case 0x504: { // MD MS RS CT AJ BC: 2F 0A 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Au));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -11226,7 +11364,7 @@ case 0x505: { // MD MS RS CT AJ BC: 1F 14 25 02 08 0C
 }
 case 0x506: { // MD MS RS CT AJ BC: 2F 04 0A 00 44 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x04u);
     {
         {
@@ -11296,7 +11434,7 @@ case 0x50C: { // MD MS RS CT AJ BC: 32 11 37 06 08 0C
 }
 case 0x50D: { // MD MS RS CT AJ BC: 11 2A 1F 00 3B 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Au);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -11329,7 +11467,8 @@ case 0x50E: { // MD MS RS CT AJ BC: 31 14 37 06 08 0C
 }
 case 0x50F: { // MD MS RS CT AJ BC: 14 2A 3D 00 45 16
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto output = operandFromBusQueue();
     const auto mBus = readSource(0x2Au);
     {
@@ -11348,6 +11487,7 @@ case 0x50F: { // MD MS RS CT AJ BC: 14 2A 3D 00 45 16
     break;
 }
 case 0x510: { // MD MS RS CT AJ BC: 32 11 37 06 08 09
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     acknowledgeForward();
     {
         if (operandWidth() != 16) { unsupported("stack address requires word width"); }
@@ -11399,7 +11539,7 @@ case 0x512: { // MD MS RS CT AJ BC: 31 14 37 06 08 0C
 }
 case 0x513: { // MD MS RS CT AJ BC: 2F 09 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x09u));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -11422,7 +11562,7 @@ case 0x514: { // MD MS RS CT AJ BC: 1F 2A 37 02 08 0C
 }
 case 0x515: { // MD MS RS CT AJ BC: 2F 2E 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -11462,7 +11602,7 @@ case 0x518: { // MD MS RS CT AJ BC: 37 1B 22 06 3C 0C
 }
 case 0x519: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
@@ -11497,6 +11637,7 @@ case 0x51B: { // MD MS RS CT AJ BC: 1F 18 26 0D 3C 0D
     break;
 }
 case 0x51C: { // MD MS RS CT AJ BC: 1F 30 24 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     if ((!(readSource(0x17).require(1)&1) && false)) {
         unsupported("fixed upper/limit cache publication in real mode unresolved");
@@ -11555,7 +11696,7 @@ case 0x522: { // MD MS RS CT AJ BC: 0A 2D 1F 00 3C 00
 }
 case 0x523: { // MD MS RS CT AJ BC: 2F 15 09 00 5A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x15u);
     newBranch = branchTo(0x52D, true, BranchMode::Exclusive);
     writeDestination(0x2Fu, mBus);
@@ -11574,7 +11715,7 @@ case 0x524: { // MD MS RS CT AJ BC: 1F 2A 37 00 08 0D
 }
 case 0x525: { // MD MS RS CT AJ BC: 2F 2E 07 00 5A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x2Eu);
     newBranch = branchTo(0x52D, true, BranchMode::Exclusive);
     writeDestination(0x2Fu, mBus);
@@ -11586,7 +11727,7 @@ case 0x526: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 0D
 }
 case 0x527: { // MD MS RS CT AJ BC: 2F 0E 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -11609,7 +11750,7 @@ case 0x528: { // MD MS RS CT AJ BC: 1F 2A 37 02 08 0C
 }
 case 0x529: { // MD MS RS CT AJ BC: 2F 09 3B 00 52 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x09u);
     newBranch = branchTo(0x525, !sequencerFlags.hardwareEvent, BranchMode::Conditional);
     writeDestination(0x2Fu, mBus);
@@ -11634,7 +11775,7 @@ case 0x52A: { // MD MS RS CT AJ BC: 1F 2A 37 02 08 0C
 }
 case 0x52B: { // MD MS RS CT AJ BC: 2F 0D 37 00 57 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Du);
     newBranch = branchTo(0x523, sequencerFlags.errorCodePresent, BranchMode::Conditional);
     writeDestination(0x2Fu, mBus);
@@ -11682,7 +11823,7 @@ case 0x52E: { // MD MS RS CT AJ BC: 37 1B 22 06 3C 0C
 }
 case 0x52F: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
@@ -11717,6 +11858,7 @@ case 0x531: { // MD MS RS CT AJ BC: 1F 18 26 0D 3C 0D
     break;
 }
 case 0x532: { // MD MS RS CT AJ BC: 1F 30 24 0D 3C 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     if ((!(readSource(0x17).require(1)&1) && false)) {
         unsupported("fixed upper/limit cache publication in real mode unresolved");
@@ -11796,12 +11938,13 @@ case 0x539: { // MD MS RS CT AJ BC: 0A 2D 1F 00 3C 00
 }
 case 0x53A: { // MD MS RS CT AJ BC: 1F 1F 0C 00 5A 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x547, true, BranchMode::Exclusive);
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x53B: { // MD MS RS CT AJ BC: 19 30 21 00 6F 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x19u, reply);
     {
@@ -11863,7 +12006,7 @@ case 0x542: { // MD MS RS CT AJ BC: 36 1B 24 06 3C 0C
 }
 case 0x543: { // MD MS RS CT AJ BC: 1F 1F 36 00 52 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     newBranch = branchTo(0x53A, !sequencerFlags.hardwareEvent, BranchMode::Conditional);
     requestedFault = readBus(pins, false, true);
     break;
@@ -11881,12 +12024,13 @@ case 0x544: { // MD MS RS CT AJ BC: 36 1B 1F 05 3C 0C
 }
 case 0x545: { // MD MS RS CT AJ BC: 1F 1F 1F 00 2F 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     sequencerFlags.gateEntryActive=true;
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x546: { // MD MS RS CT AJ BC: 19 30 20 00 6F 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x19u, reply);
     {
@@ -11907,11 +12051,12 @@ case 0x547: { // MD MS RS CT AJ BC: 1F 1F 22 0A 3C 0C
 }
 case 0x548: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
 case 0x549: { // MD MS RS CT AJ BC: 10 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x10u, reply);
     acceptOperand(reply);
@@ -11960,6 +12105,7 @@ case 0x54E: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x54F: { // MD MS RS CT AJ BC: 1B 30 00 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -12021,7 +12167,7 @@ case 0x553: { // MD MS RS CT AJ BC: 32 04 37 06 08 0C
 }
 case 0x554: { // MD MS RS CT AJ BC: 2F 0E 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -12044,7 +12190,7 @@ case 0x555: { // MD MS RS CT AJ BC: 1F 2A 37 02 08 0C
 }
 case 0x556: { // MD MS RS CT AJ BC: 2F 09 09 00 52 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x09u);
     newBranch = branchTo(0x560, !sequencerFlags.hardwareEvent, BranchMode::Conditional);
     writeDestination(0x2Fu, mBus);
@@ -12069,7 +12215,7 @@ case 0x557: { // MD MS RS CT AJ BC: 1F 2A 37 02 08 0C
 }
 case 0x558: { // MD MS RS CT AJ BC: 2F 0D 0F 13 57 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Du);
     newBranch = branchTo(0x568, sequencerFlags.errorCodePresent, BranchMode::Conditional);
     writeDestination(0x2Fu, mBus);
@@ -12129,7 +12275,7 @@ case 0x55F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x560: { // MD MS RS CT AJ BC: 2F 2E 1F 13 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, true);
     break;
@@ -12181,7 +12327,7 @@ case 0x567: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
 }
 case 0x568: { // MD MS RS CT AJ BC: 2F 15 31 13 5A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x15u);
     newBranch = branchTo(0x55A, true, BranchMode::Exclusive);
     writeDestination(0x2Fu, mBus);
@@ -12208,7 +12354,7 @@ case 0x56A: { // MD MS RS CT AJ BC: 38 1F 2B 0E 30 0C
 }
 case 0x56B: { // MD MS RS CT AJ BC: 2F 0B 30 00 3A 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x0Bu);
     {
         current.regs[0x2D]=data::constants[(0x30u&31)^data::constant_index_xor];
@@ -12235,7 +12381,7 @@ case 0x56C: { // MD MS RS CT AJ BC: 1A 0F 37 0A 34 0C
 }
 case 0x56D: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -12268,7 +12414,7 @@ case 0x56E: { // MD MS RS CT AJ BC: 1F 1F 3F 02 45 0C
 }
 case 0x56F: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     const auto mBus = readSource(0x3Cu);
     {
         current.regs[0x2D] = uint16_t(readSource(0x2D).require(0xFFFF) - 1);
@@ -12295,7 +12441,7 @@ case 0x570: { // MD MS RS CT AJ BC: 1F 1F 1F 02 20 0C
 }
 case 0x571: { // MD MS RS CT AJ BC: 2F 0E 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x0Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -12316,7 +12462,7 @@ case 0x572: { // MD MS RS CT AJ BC: 1F 1F 1F 02 21 0C
 }
 case 0x573: { // MD MS RS CT AJ BC: 2F 2E 1F 00 3C 1E
     const auto pins = busAddress(true);
-    checkTransfer(pins, true);
+    if (!canIssueTransfer(pins, true)) { return MicrostepResult::Waiting; }
     writeDestination(0x2Fu, readSource(0x2Eu));
     requestedFault = writeBus(pins, readRegister(0x2F), false, false, false);
     break;
@@ -12335,7 +12481,7 @@ case 0x574: { // MD MS RS CT AJ BC: 38 1D 1F 05 2E 0C
 }
 case 0x575: { // MD MS RS CT AJ BC: 1F 1F 08 08 67 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (readSource(0x17).require(1)&1) {
             current.selectedCache=7;
@@ -12354,6 +12500,7 @@ case 0x576: { // MD MS RS CT AJ BC: 1F 12 35 00 3E 00
     break;
 }
 case 0x577: { // MD MS RS CT AJ BC: 1B 30 01 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -12407,7 +12554,7 @@ case 0x57B: { // MD MS RS CT AJ BC: 32 04 22 05 08 0C
 }
 case 0x57C: { // MD MS RS CT AJ BC: 1F 1F 1F 00 35 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     sequencerFlags.misc2=true;
     requestedFault = readBus(pins, false, true);
     break;
@@ -12430,12 +12577,13 @@ case 0x57D: { // MD MS RS CT AJ BC: 1F 2A 22 0A 08 0D
 }
 case 0x57E: { // MD MS RS CT AJ BC: 14 2A 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x14u, readSource(0x2Au));
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x57F: { // MD MS RS CT AJ BC: 10 30 01 08 63 08
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) {
@@ -12456,6 +12604,7 @@ case 0x580: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x581: { // MD MS RS CT AJ BC: 1B 30 02 00 6E 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -12530,7 +12679,7 @@ case 0x589: { // MD MS RS CT AJ BC: 32 14 22 05 08 0D
 }
 case 0x58A: { // MD MS RS CT AJ BC: 1F 1F 1F 13 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, false);
     break;
 }
@@ -12539,6 +12688,7 @@ case 0x58B: { // MD MS RS CT AJ BC: 1F 1F 3A 00 5A 00
     break;
 }
 case 0x58C: { // MD MS RS CT AJ BC: 0E 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x0Eu, reply, FlagsWrite::RestoreBeforeRni);
     acceptOperand(reply);
@@ -12546,7 +12696,7 @@ case 0x58C: { // MD MS RS CT AJ BC: 0E 30 1F 00 3C 0B
 }
 case 0x58D: { // MD MS RS CT AJ BC: 1F 12 2B 00 3E 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     {
         if (unsigned(pc) + 2 >= MicrocodeSize) { unsupported("call continuation outside ROM"); }
         returnAddress = uint16_t(pc + 2);
@@ -12556,6 +12706,7 @@ case 0x58D: { // MD MS RS CT AJ BC: 1F 12 2B 00 3E 15
     break;
 }
 case 0x58E: { // MD MS RS CT AJ BC: 19 30 10 00 68 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x19u, reply);
     {
@@ -12610,7 +12761,7 @@ case 0x593: { // MD MS RS CT AJ BC: 32 2A 1F 05 3C 0C
 }
 case 0x594: { // MD MS RS CT AJ BC: 13 1A 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     writeDestination(0x13u, readSource(0x1Au));
     requestedFault = readBus(pins, false, true);
     break;
@@ -12633,11 +12784,12 @@ case 0x595: { // MD MS RS CT AJ BC: 32 2A 22 0A 08 0C
 }
 case 0x596: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
 case 0x597: { // MD MS RS CT AJ BC: 12 30 0A 08 63 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     {
         if (readSource(0x17).require(1)&1) {
@@ -12658,6 +12810,7 @@ case 0x598: { // MD MS RS CT AJ BC: 1F 12 26 00 3E 00
     break;
 }
 case 0x599: { // MD MS RS CT AJ BC: 1B 30 03 00 6A 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x1Bu, reply);
     {
@@ -12683,7 +12836,7 @@ case 0x59A: { // MD MS RS CT AJ BC: 0E 15 27 00 69 00
     break;
 }
 case 0x59B: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x59C: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 00
@@ -12711,7 +12864,7 @@ case 0x59D: { // MD MS RS CT AJ BC: 1F 1F 22 00 6C 00
     break;
 }
 case 0x59E: { // MD MS RS CT AJ BC: 1F 2C 0C 00 08 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     {
         if (operandWidth() != 16) { unsupported("fixed ADD byte-width qualification unresolved"); }
         const uint16_t left = readSource(0x2Cu).require(0xFFFF);
@@ -12761,7 +12914,7 @@ case 0x5A1: { // MD MS RS CT AJ BC: 1F 1F 23 00 6D 00
     break;
 }
 case 0x5A2: { // MD MS RS CT AJ BC: 09 13 1F 00 3C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     writeDestination(0x09u, readSource(0x13u));
     break;
 }
@@ -12812,7 +12965,7 @@ case 0x5A7: { // MD MS RS CT AJ BC: 32 14 22 05 08 0D
 }
 case 0x5A8: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
-    checkTransfer(pins, false);
+    if (!canIssueTransfer(pins, false)) { return MicrostepResult::Waiting; }
     requestedFault = readBus(pins, false, true);
     break;
 }
@@ -12821,6 +12974,7 @@ case 0x5A9: { // MD MS RS CT AJ BC: 1F 1F 29 00 5A 00
     break;
 }
 case 0x5AA: { // MD MS RS CT AJ BC: 15 30 1F 00 3C 0B
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
     const auto reply = operandFromBusQueue();
     writeDestination(0x15u, reply);
     acceptOperand(reply);
@@ -13077,7 +13231,7 @@ case 0x5C4: { // MD MS RS CT AJ BC: 19 35 2B 00 69 00
     break;
 }
 case 0x5C5: { // MD MS RS CT AJ BC: 1F 1F 1F 00 2C 02
-    if (!pendingFault) { memory.barrier(); }
+    if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     if (!faultDelivery) {
         if ((((!current.divideContext || (current.divideContext->width!=8 && current.divideContext->width!=16)) || current.divideContext->phase!=DividePhase::FaultRequested) || !current.divideContext->trialFlags)) { unsupported("fault preparation without known arithmetic-fault status"); }
         (void)readSource(0x17).require(1);
@@ -13329,7 +13483,7 @@ case 0x5DE: { // MD MS RS CT AJ BC: 1F 1F 3F 00 46 00
     break;
 }
 case 0x5DF: { // MD MS RS CT AJ BC: 1F 1F 1F 00 37 07
-    memory.checkAbortResponses();
+    if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
     sequencerFlags.faultCleanupPrepared=true;
     abortFaultTransfer();
     break;

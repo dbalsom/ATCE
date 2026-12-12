@@ -1645,7 +1645,7 @@ constexpr const char* annotations[] = {
 };
 }
 
-bool ExecutionUnit::executeMicrocode() {
+MicrostepResult ExecutionUnit::executeMicrocode() {
     unsigned nextPc = pendingBranch && pendingBranch->taken ? pendingBranch->next : unsigned(pc) + 1;
     std::optional<Branch> newBranch;
     bool requestCompletion = false;
@@ -1660,7 +1660,7 @@ bool ExecutionUnit::executeMicrocode() {
     std::optional<ProtectionFault> requestedFault;
     uint16_t restartIp = 0;
     if (pendingFault) {
-        memory.checkAbortResponses();
+        if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
         if (streaming) { restartIp = reg(13); }
     }
     std::optional<Event> event;
@@ -1845,6 +1845,6 @@ bool ExecutionUnit::executeMicrocode() {
     pendingFault = requestedFault;
     countSample = sampledCount;
     countSampleKnownMask = sampledCountMask;
-    return complete && !event && !requestedFault;
+    return complete && !event && !requestedFault ? MicrostepResult::Completed : MicrostepResult::Advanced;
 }
 } // namespace marty::mc286

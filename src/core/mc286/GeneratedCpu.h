@@ -580,7 +580,7 @@ private:
                 const auto& cache = state().segmentCaches[1];
                 const auto limit = state().codeTransferMetadata ? state().codeTransferMetadata : cache.limit;
 
-                if (cache.baseKnown() && limit && unit_.biu().fetchOffsetLinear() > *limit) {
+                if (cache.baseKnown() && limit && unit_.biu().fetchOffsetLinear() > *limit && memory_.transfersComplete()) {
                     unit_.admitCodeLimitFault();
                 }
             }
@@ -623,26 +623,22 @@ private:
                         // Descriptor address setup waits for pending writes to drain.
                     } else {
                         eventIssueWait_ = false;
-                        try {
-                            complete = unit_.advanceExecution();
-                            committed = true;
+                        const auto result = unit_.advanceExecution();
+                        complete = result == MicrostepResult::Completed;
+                        committed = result != MicrostepResult::Waiting;
+                        if (committed) {
                             ++microsteps_;
-                        } catch (const Stall&) {
-                            // Stalled on bus read / full request slot.
                         }
                     }
                 } else {
-                    // Halted: allow wakeFromHalt via advanceExecution().
-                    try {
-                        complete = unit_.advanceExecution();
-
-                        if (!unit_.halted()) {
+                    const auto result = unit_.advanceExecution();
+                    complete = result == MicrostepResult::Completed;
+                    if (!unit_.halted()) {
+                        if (result != MicrostepResult::Waiting) {
                             ++microsteps_;
-                            haltedOnBus_ = false;
-                            haltAt_.reset();
                         }
-                    } catch (const Stall&) {
-                        // Retry the halted unit on the next clock.
+                        haltedOnBus_ = false;
+                        haltAt_.reset();
                     }
                 }
 

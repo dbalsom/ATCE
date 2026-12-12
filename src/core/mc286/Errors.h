@@ -7,7 +7,6 @@
 namespace marty::mc286 {
 
 struct Unsupported : std::runtime_error { using std::runtime_error::runtime_error; };
-struct Stall : std::runtime_error { using std::runtime_error::runtime_error; };
 
 [[noreturn]] void unsupported(const char* message);
 [[noreturn]] void unsupported(const std::string& message);

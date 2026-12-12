@@ -40,7 +40,7 @@ struct BusRequest {
 // Queued bus/memory interface between the EU and the external bus scheduler.
 // Standalone tests read from local storage with a configurable read latency.
 // In clocked mode the bus scheduler starts and completes each physical transfer.
-// Reads whose data has not arrived yet throw Stall so the microstep can retry.
+// The EU checks readiness before committing a microinstruction that uses the bus.
 class Memory {
 public:
     // Pending bus transfer owned by the clocked scheduler until completed.
@@ -86,14 +86,17 @@ public:
     void tick();
     void read(uint32_t address, unsigned width, unsigned latency, bool io = false);
     void acknowledgeInterrupt();
+    // An instruction that consumes a read must have queued one. A queued read
+    // becomes ready when the bus delivers its data.
+    bool responseReady() const;
     uint16_t peek() const;
     uint16_t responseKnownMask() const;
     void pop();
     void write(uint32_t address, unsigned width, uint16_t value, unsigned latency = 0, bool io = false);
-    void barrier() const;
+    bool barrierReady() const;
     void abortResponses(); // Discard pending read responses on fault without erasing completed bus accesses.
-    void checkAbortResponses() const;
-    void discardReadyResponses();
+    bool transfersComplete() const;
+    bool tryDiscardReadyResponses();
     size_t pendingReads() const { return reads.size(); }
     bool usesClockedBus() const { return clockedBus; }
     bool requestSlotAvailable(bool write) const;

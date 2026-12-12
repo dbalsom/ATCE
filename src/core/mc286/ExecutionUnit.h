@@ -58,7 +58,8 @@ struct Model {
     bool collectCoverage = true; // Count visits per microaddress.
 };
 
-enum class Stop { Completed, Halted, Unsupported, StepLimit };
+enum class MicrostepResult { Waiting, Advanced, Completed };
+enum class Stop { Completed, Halted, Unsupported, StepLimit, Waiting };
 struct Result {
     Stop stop;
     std::string reason;
@@ -77,7 +78,7 @@ public:
     bool supplyCodeLanes(const PrefetchRequest& request, PrefetchLanes data);
     IuProgress clockIu(const IuPlas& plas = iuPlas(), bool enabled = true);
     bool issueNext();
-    bool advanceExecution(); // Execute one microinstruction; returns true on instruction completion.
+    MicrostepResult advanceExecution();
     // Sample external interrupt pins. NMI is edge-latched even while blocked; INTR is gated by IF.
     void setInterruptInputs(bool intr, bool nmi);
     void setCoprocessorInputs(bool busy, bool error);
@@ -184,6 +185,7 @@ private:
         ShutdownEntering
     };
     DeliveryStage deliveryStage = DeliveryStage::None;
+    bool drainingFaultTransfers = false;
     bool divideErrorOrigin = false;
     bool shutdownKeepIp = false;
     enum class TaskCause { Jump, Nested, Return };
@@ -243,8 +245,8 @@ private:
     void explainStop(const std::string& reason);
     void beginInstruction(InstructionQueueEntry&& decoded);
     void resetInstructionState();
-    bool step();
-    bool executeMicrocode();
+    MicrostepResult step();
+    MicrostepResult executeMicrocode();
     struct AddressResult {
         uint32_t address; // Valid only when fault is empty.
         std::optional<ProtectionFault> fault;
@@ -260,12 +262,12 @@ private:
     Sample operandFromBusQueue() const;
     void acceptOperand(Sample reply);
     void acknowledgeForward();
-    void checkTransfer(const AddressResult& pins, bool write) const;
+    bool canIssueTransfer(const AddressResult& pins, bool write) const;
     void recordTransfer(uint32_t address, bool write, bool prefix, bool io);
     std::optional<ProtectionFault> readBus(const AddressResult& pins, bool io, bool allowPrefix);
     std::optional<ProtectionFault> writeBus(const AddressResult& pins, Sample data, bool io, bool forward, bool endPrefix);
     unsigned rejectDescriptorQuery();
-    std::optional<uint16_t> coprocessorProtection(unsigned test, Sample msw, bool statusPoll);
+    bool applyCoprocessorProtection(unsigned test, Sample msw, bool statusPoll, unsigned& nextPc);
     void beginCoprocessorFault(uint16_t target);
     void redirectFetch(std::optional<ProtectionFault>& fault);
     void redirectCode(uint16_t offset);

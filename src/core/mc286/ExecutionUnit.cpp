@@ -102,6 +102,7 @@ void ExecutionUnit::resetInstructionState() {
     trapOnEntry.reset();
     faultDelivery = false;
     instructionFaultPending = false;
+    drainingFaultTransfers = false;
     deliveryStage = DeliveryStage::None;
     divideErrorOrigin = false;
     shutdownKeepIp = false;
@@ -208,8 +209,10 @@ bool ExecutionUnit::issueNext() {
     return true;
 }
 
-bool ExecutionUnit::advanceExecution() {
-    if (isHalted && !wakeFromHalt()) { return false; }
+MicrostepResult ExecutionUnit::advanceExecution() {
+    if (isHalted && !wakeFromHalt()) {
+        return MicrostepResult::Waiting;
+    }
 
     if (!active) {
         unsupported("microinstruction requested without an active instruction");
@@ -219,22 +222,19 @@ bool ExecutionUnit::advanceExecution() {
         unsupported("microstep limit reached");
     }
 
-    ++ticks;
-    bool complete;
-    try {
-        complete = step();
-    } catch (const Stall&) {
-        // READY/device latency must not consume the instruction's execution
-        // guard. The host's runFor budget bounds elapsed scheduler ticks.
-        --ticks;
-        throw;
+    const auto result = step();
+    if (result != MicrostepResult::Waiting) {
+        ++ticks;
     }
 
-    if (complete && !isHalted) {
+    if (result == MicrostepResult::Completed) {
+        if (isHalted) {
+            return MicrostepResult::Advanced;
+        }
         active = false;
     }
 
-    return complete && !isHalted;
+    return result;
 }
 
 void ExecutionUnit::setInterruptInputs(bool intr, bool nmi) {
@@ -1174,11 +1174,24 @@ ExecutionUnit::Branch ExecutionUnit::branchTo(int target, bool taken, BranchMode
     return {uint16_t(target), taken, mode == BranchMode::Return};
 }
 
-bool ExecutionUnit::step() {
+MicrostepResult ExecutionUnit::step() {
+    if (drainingFaultTransfers) {
+        if (!memory.transfersComplete()) {
+            return MicrostepResult::Waiting;
+        }
+
+        memory.abortResponses();
+        drainingFaultTransfers = false;
+    }
+
     if (instructionFaultPending) {
         validateFaultEntry(model.faultEntry);
         const auto offset = streaming ? reg(13) : 0;
         const bool protectedMode = readSource(0x17).require(1) & 1;
+        if (!memory.transfersComplete()) {
+            return MicrostepResult::Waiting;
+        }
+
         memory.abortResponses();
 
         if (streaming) {
@@ -1195,7 +1208,7 @@ bool ExecutionUnit::step() {
 
         if (model.trace) { log.push_back("IU_LENGTH_FAULT -> u" + hex(pc,3)); }
 
-        return false;
+        return MicrostepResult::Advanced;
     }
 
     return executeMicrocode();
@@ -1204,16 +1217,13 @@ bool ExecutionUnit::step() {
 Result ExecutionUnit::run() {
     for (; isHalted || ticks < model.maxSteps;) {
         try {
-            if (advanceExecution()) {
-                return {Stop::Completed, {}, ticks};
-            }
+            const auto result = advanceExecution();
 
             if (isHalted) { return {Stop::Halted, {}, ticks}; }
-        } catch (const Stall& e) {
-            // Standalone run() cannot service bus stalls; report it as an unresolved read sync.
-            std::string reason = "u" + hex(pc, 3) + ": unresolved read synchronization: " + e.what();
-            explainStop(reason);
-            return {Stop::Unsupported, reason, ticks};
+            if (result == MicrostepResult::Completed) { return {Stop::Completed, {}, ticks}; }
+            if (result == MicrostepResult::Waiting) {
+                return {Stop::Waiting, "u" + hex(pc, 3) + ": waiting for the bus", ticks};
+            }
         } catch (const Unsupported& e) {
             std::string reason = "u" + hex(pc, 3) + ": " + e.what();
             explainStop(reason);
