@@ -38,9 +38,9 @@ public:
             s.channels[i].currentWordCount = c.current_word_count;
             s.channels[i].mode = c.mode;
         }
-        s.status = status_;
+        s.status = status();
         s.command = command_;
-        s.request = request_;
+        s.request = getRequestLines();
         s.mask = mask_;
         s.ack = channel_ == -1 ? 0x00 : 0x01 << channel_;
         return s;
@@ -52,14 +52,9 @@ public:
         }
         temporary_address_ = 0;
         temporary_word_count_ = 0;
-        status_ = 0;
-        command_ = 0;
-        temporary_ = 0;
-        mask_ = 0xf;
         request_ = 0;
         ack_ = 0;
-        flip_flop_ = false;
-        channel_ = -1;
+        masterClear();
         need_high_address_ = true;
     }
 
@@ -85,7 +80,7 @@ public:
                 break;
             case 0x09:
                 // Write Request Register
-                setRequest(data & 3, (data & 4) != 0);
+                setRequest(software_request_, data & 3, (data & 4) != 0);
                 break;
             case 0x0a:
                 // Write Single Mask Register Bit
@@ -109,7 +104,7 @@ public:
                 break;
             case 0x0d:
                 // Master Clear
-                reset();
+                masterClear();
                 break;
             case 0x0e:
                 // Clear Mask Register
@@ -117,7 +112,7 @@ public:
                 break;
             case 0x0f:
                 // Write All Mask Register Bits
-                mask_ = data;
+                mask_ = data & 0x0f;
                 break;
             default:
                 break;
@@ -138,9 +133,11 @@ public:
             case 0x07:
                 flip_flop_ = !flip_flop_;
                 return channels_[(address & 6) >> 1].getCount(!flip_flop_);
-            case 0x08:
-                // Read Status Register
-                return status_;
+            case 0x08: {
+                const auto value = status();
+                status_ = 0; // Reading status clears the terminal-count bits.
+                return value;
+            }
             case 0x0d:
                 // Read Temporary Register
                 return temporary_;
@@ -151,18 +148,20 @@ public:
     }
 
     void setDMARequestLine(int line, bool state) {
-        setRequest(line, state != dreqSenseActiveLow());
+        setRequest(request_, line, state != dreqSenseActiveLow());
     }
 
     [[nodiscard]] uint8_t getRequestLines() const {
-        return request_;
+        return request_ | software_request_;
     }
 
-    bool getHoldRequestLine() {
-        if (channel_ != -1) {
-            return true;
-        }
-        if (disabled()) {
+    [[nodiscard]] bool getHoldRequestLine() const {
+        return !disabled() && (getRequestLines() & ~mask_) != 0;
+    }
+
+    // Latch the highest-priority eligible channel when the bus grants HOLD.
+    bool acknowledgeHold() {
+        if (!getHoldRequestLine()) {
             return false;
         }
         for (int i = 0; i < 4; ++i) {
@@ -170,7 +169,7 @@ public:
             if (rotatingPriority()) {
                 channel = (channel + priority_channel_) & 3;
             }
-            if ((request_ & (1 << channel)) != 0) {
+            if ((getRequestLines() & ~mask_ & (1 << channel)) != 0) {
                 channel_ = channel;
                 priority_channel_ = (channel + 1) & 3;
                 return true;
@@ -181,6 +180,10 @@ public:
 
     void dmaCompleted() {
         channel_ = -1;
+    }
+
+    [[nodiscard]] bool isCascade() const {
+        return channel_ >= 0 && channels_[channel_].isCascade();
     }
 
     uint8_t dmaRead() {
@@ -204,7 +207,7 @@ public:
         if (channel == -1) {
             return false;
         }
-        auto& c = channels_[channel_ & 3];
+        const auto& c = channels_[channel];
 
         return c.isReadMode();
     }
@@ -217,7 +220,7 @@ public:
         if (channel == -1) {
             return false;
         }
-        auto& c = channels_[channel_ & 3];
+        const auto& c = channels_[channel];
         return c.isWriteMode();
     }
 
@@ -251,11 +254,16 @@ public:
         }
         auto& c = channels_[channel_ & 3];
 
-        if (!c.isAtTerminalCount() || c.isAutoinitialize()) {
-            c.incrementAddress();
-        }
+        c.incrementAddress();
         if (c.isAtTerminalCount()) {
             status_ |= 0x01 << channel_;
+            setRequest(software_request_, channel_, false);
+            if (!c.isAutoinitialize()) {
+                mask_ |= 1 << channel_;
+            }
+        } else if (c.isBlock()) {
+            // A block continues to terminal count after the device releases DREQ.
+            setRequest(software_request_, channel_, true);
         }
 
         return c.current_address;
@@ -278,6 +286,19 @@ public:
     }
 
 private:
+    // Master clear masks every channel and resets the byte pointer. The programmed
+    // addresses, counts and modes survive, and devices still drive their DREQ pins.
+    void masterClear() {
+        command_ = 0;
+        status_ = 0;
+        temporary_ = 0;
+        mask_ = 0x0f;
+        software_request_ = 0;
+        priority_channel_ = 0;
+        flip_flop_ = false;
+        channel_ = -1;
+    }
+
     struct Channel
     {
         void setAddress(const bool high, const uint8_t data) {
@@ -318,6 +339,7 @@ private:
         }
 
         void reset() {
+            tc = false;
             base_address = 0;
             base_word_count = 0;
             current_address = 0;
@@ -333,19 +355,14 @@ private:
                 --current_address;
             }
             --current_word_count;
-            if (current_word_count == 0xFFFF) {
+            tc = current_word_count == 0xffff;
+            if (tc) {
                 // We allow the word count to roll over because we do a transfer on a 0 count.
                 // We've hit terminal count at this point.
-                tc = true;
-
-                // Now we just need to handle autoinitialization, or reset the word count to 0.
                 if (isAutoinitialize()) {
                     // It may seem counterintuitive, but the TC flag is not reset by auto-initialization.
                     current_address = base_address;
                     current_word_count = base_word_count;
-                }
-                else {
-                    current_word_count = 0;
                 }
             }
         }
@@ -373,7 +390,7 @@ private:
     bool memoryToMemory() const { return (command_ & 1) != 0; }
 
     bool channel0AddressHold() { return (command_ & 2) != 0; }
-    bool disabled() { return (command_ & 4) != 0; }
+    bool disabled() const { return (command_ & 4) != 0; }
     bool compressedTiming() { return (command_ & 8) != 0; }
     bool rotatingPriority() { return (command_ & 0x10) != 0; }
     bool extendedWriteSelection() { return (command_ & 0x20) != 0; }
@@ -382,16 +399,15 @@ private:
     bool dreqSenseActiveLow() { return (command_ & 0x40) != 0; }
     bool dackSenseActiveHigh() { return (command_ & 0x80) != 0; }
 
-    void setRequest(const int line, const bool active) {
+    [[nodiscard]] uint8_t status() const { return status_ | (getRequestLines() << 4); }
+
+    static void setRequest(uint8_t& requests, const int line, const bool active) {
         const uint8_t b = 1 << line;
-        const uint8_t s = 0x10 << line;
         if (active) {
-            request_ |= b;
-            status_ |= s;
+            requests |= b;
         }
         else {
-            request_ &= ~b;
-            status_ &= ~s;
+            requests &= ~b;
         }
     }
 
@@ -401,11 +417,12 @@ private:
     uint8_t status_ = 0;
     uint8_t command_ = 0;
     uint8_t temporary_ = 0;
-    uint8_t mask_ = 0; // Only 4 bits used
+    uint8_t mask_ = 0x0f;
     uint8_t request_ = 0; // Only 4 bits used
+    uint8_t software_request_ = 0;
     uint8_t ack_ = 0; // Only 4 bits used
     bool flip_flop_ = false;
-    int channel_ = 0;
+    int channel_ = -1;
     int priority_channel_ = 0;
     bool need_high_address_ = false;
 };

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cassert>
+#include <array>
 #include <format>
 #include <optional>
 #include <span>
@@ -29,6 +30,15 @@
 class Bus
 {
 public:
+    // A 16-bit ISA adapter exchanges one word per DACK on channels 5-7.
+    class WordDmaDevice {
+    public:
+        virtual ~WordDmaDevice() = default;
+        virtual uint16_t readDmaWord() = 0;
+        virtual void writeDmaWord(uint16_t value) = 0;
+        virtual void dmaTerminalCount() = 0;
+    };
+
     // CPU-side signals for the current physical transfer. The host API carries
     // a byte in bits 7..0; an odd byte travels on D15..8 on the motherboard.
     struct DataBus {
@@ -71,6 +81,22 @@ public:
     PPI* ppi() { return &ppi_; }
     FDC* fdc() { return &fdc_; }
     DMAC* dmac() { return &dmac_; }
+    DMAC* secondaryDmac() { return &secondary_dmac_; }
+
+    void attachWordDmaDevice(const unsigned channel, WordDmaDevice* device) {
+        if (channel < 5 || channel > 7) {
+            throw std::invalid_argument("word DMA requires channel 5, 6 or 7");
+        }
+        word_dma_devices_[channel - 5] = device;
+    }
+
+    void setDMARequestLine(const unsigned channel, const bool asserted) {
+        if (channel == 4 || channel > 7) {
+            throw std::invalid_argument("invalid ISA DMA request channel");
+        }
+        auto& controller = channel < 4 ? dmac_ : secondary_dmac_;
+        controller.setDMARequestLine(channel & 3, asserted);
+    }
 
     void keyEvent(Keyboard::Key key, bool pressed) { kb_.keyEvent(key, pressed); }
     void enqueueScanCode(const uint8_t scancode) { kb_.enqueueScanCode(scancode); }
@@ -102,6 +128,7 @@ public:
         award_post_code_.reset();
         nmi_masked_ = true;
         dmac_.reset();
+        secondary_dmac_.reset();
         std::ranges::fill(dma_pages_, 0);
         pic_.reset();
         secondary_pic_.reset();
@@ -114,6 +141,9 @@ public:
         pit_phase_ = 2;
         last_counter0_output_ = false;
         last_counter1_output_ = true;
+        refresh_pending_ = false;
+        servicing_refresh_ = false;
+        refresh_row_ = 0;
         counter2_output_ = false;
         counter2_gate_ = false;
         speaker_mask_ = false;
@@ -197,9 +227,10 @@ public:
             }
             last_counter0_output_ = counter0Output;
 
-            bool counter1Output = pit_.getOutput(1);
-            if (counter1Output && !last_counter1_output_ && !dack0()) {
-                dmac_.setDMARequestLine(0, true);
+            // PIT channel 1 requests an AT refresh bus cycle independently of ISA DMA.
+            const bool counter1Output = pit_.getOutput(1);
+            if (counter1Output && !last_counter1_output_) {
+                refresh_pending_ = true;
             }
             last_counter1_output_ = counter1Output;
 
@@ -256,9 +287,10 @@ public:
         // if (_previousLock && !_lock)
         //     _previousLock = false;
         //_previousLock = _lock;
+        updateDmaCascade();
         switch (dma_state_) {
             case sIdle:
-                if (dmac_.getHoldRequestLine()) {
+                if (refresh_pending_ || secondary_dmac_.getHoldRequestLine()) {
                     dma_state_ = sDREQ;
                 }
                 break;
@@ -269,7 +301,9 @@ public:
                 //_dmaState = _lastNonDMAReady ? sAEN : sPreAEN;
                 if ((passive_or_halt_ || previous_passive_or_halt_) && !lock_ && last_non_dma_ready_ &&
                     dataConversionReady()) {
-                    dma_state_ = sAEN;
+                    servicing_refresh_ = refresh_pending_;
+                    refresh_pending_ = false;
+                    dma_state_ = (servicing_refresh_ || acknowledgeDma()) ? sAEN : sIdle;
                 }
                 break;
             // case sHoldWait:
@@ -284,39 +318,14 @@ public:
                 dma_state_ = s0;
                 break;
             case s0:
-                dmac_.setDMARequestLine(0, false);
                 dma_state_ = s1;
                 break;
             case s1:
                 dma_state_ = s2;
                 break;
             case s2:
-                // Device read/write occurs on S2
-                if (dmac_.getActiveChannel() == 2) {
-                    // Servicing FDC
-                    auto addr = dmaAddressHigh(2) + static_cast<uint32_t>(dmac_.getAddress());
-
-                    if (dmac_.isReading()) {
-                        // xtce::log::trace() << std::format("DMAC Channel 2 READ from address {:05X}\n", addr);
-                        fdc_.dmaDeviceWrite(peek(addr & 0xFFFFF));
-                    }
-                    else if (dmac_.isWriting()) {
-                        const auto b = fdc_.dmaDeviceRead();
-                        // xtce::log::trace() << std::format("DMAC Channel 2 WRITE to address {:02X}->{:05X}\n", b,
-                        // addr); DMA uses the same memory map as CPU writes, including CGA VRAM.
-                        writeMemoryByte(addr & 0xFFFFF, b);
-                    }
-                    dmac_.service();
-                    if (dmac_.isAtTerminalCount()) {
-                        // Notify FDC that DMA operation is complete
-                        xtce::log::debug() << std::format(
-                            "DMAC Channel 2 terminal count reached at address [{:05X}], page [{:02X}], notifying FDC\n",
-                            addr, dma_pages_[2]);
-                        fdc_.dmaDeviceEOP();
-                    }
-                }
-                else {
-                    dmac_.service();
+                if (!servicing_refresh_) {
+                    serviceDmaTransfer();
                 }
 
                 dma_state_ = s3;
@@ -327,6 +336,11 @@ public:
             case s4:
                 dma_state_ = sDelayedT1;
                 dmac_.dmaCompleted();
+                secondary_dmac_.dmaCompleted();
+                if (servicing_refresh_) {
+                    ++refresh_row_;
+                }
+                servicing_refresh_ = false;
                 break;
             case sDelayedT1:
                 dma_state_ = sDelayedT2;
@@ -413,6 +427,9 @@ public:
             case 0x00:
                 dmac_.write(address_ & 0x0f, data);
                 break;
+            case 0xc0:
+                secondary_dmac_.write((address_ >> 1) & 0x0f, data);
+                break;
             case 0x20:
                 pic_.write(address_ & 1, data);
                 break;
@@ -441,18 +458,8 @@ public:
                 secondary_pic_.write(address_ & 1, data);
                 updatePicCascade();
                 break;
-            case 0x81:
-                xtce::log::debug() << std::format("Write to DMA page register 2: {:02X}\n", data);
-                dma_pages_[2] = data;
-                break;
-            case 0x82:
-                dma_pages_[3] = data;
-                break;
-            case 0x83:
-                dma_pages_[1] = data;
-                break;
-            case 0x87:
-                dma_pages_[0] = data;
+            case 0x80:
+                dma_pages_[address_ & 0x0f] = data;
                 break;
             case 0x0300:
                 award_post_code_ = data;
@@ -482,6 +489,9 @@ public:
             switch (decodeIoPort(address_)) {
                 case 0x00:
                     return dmac_.read(address_ & 0x0f);
+                case 0xc0:
+                    updateDmaCascade();
+                    return secondary_dmac_.read((address_ >> 1) & 0x0f);
                 case 0x20:
                     return pic_.read(address_ & 1);
                 case 0x40:
@@ -512,14 +522,8 @@ public:
                         updatePicCascade();
                         return value;
                     }
-                case 0x81:
-                    return dma_pages_[2];
-                case 0x82:
-                    return dma_pages_[3];
-                case 0x83:
-                    return dma_pages_[1];
-                case 0x87:
-                    return dma_pages_[0];
+                case 0x80:
+                    return dma_pages_[address_ & 0x0f];
                 case 0x03d0:
                     return cga_.readIO(address_ & 0x0f);
                 case 0x03f0:
@@ -567,7 +571,7 @@ public:
             case s2:
                 return BusStatus::MemoryRead;
             case s3:
-                return BusStatus::IoWrite;
+                return servicing_refresh_ ? BusStatus::Passive : BusStatus::IoWrite;
             default:
                 return BusStatus::Passive;
         }
@@ -577,7 +581,23 @@ public:
     [[nodiscard]] bool getDMADelayedT2() const { return dma_state_ == sDelayedT2; }
 
     [[nodiscard]] uint32_t getDMAAddress() const {
-        return dmaAddressHigh(dmac_.getActiveChannel()) + dmac_.getAddress();
+        if (servicing_refresh_) {
+            // The refresh page drives A16-A23 and the LS590 row counter drives A0-A7.
+            return (static_cast<uint32_t>(dma_pages_[kRefreshPage]) << 16) | refresh_row_;
+        }
+
+        const int local = secondary_dmac_.getActiveChannel();
+        if (local > 0) {
+            // A word channel drives A1-A16. Its page supplies only A17-A23.
+            const uint8_t page = dma_pages_[kWordChannelPages[local - 1]];
+            return (static_cast<uint32_t>(page & 0xfe) << 16) |
+                   (static_cast<uint32_t>(secondary_dmac_.getAddress()) << 1);
+        }
+        const int channel = dmac_.getActiveChannel();
+        if (channel < 0) {
+            return 0;
+        }
+        return (static_cast<uint32_t>(dma_pages_[kByteChannelPages[channel]]) << 16) | dmac_.getAddress();
     }
 
     void setLock(bool lock) { lock_ = lock; }
@@ -632,9 +652,11 @@ private:
                     if (port & 1) { return 0x61; }
                     return 0x60 | (port & 4);
                 case 0x80:
-                    return 0x80 | (port & 0x0f); // LS612 register select uses A0-A3.
+                    return 0x80; // LS612 register select uses A0-A3.
                 case 0xa0:
                     return 0xa0; // Secondary PIC uses A0.
+                case 0xc0:
+                    return 0xc0; // DMA controller 2 selects registers with A1-A4.
             }
         }
 
@@ -728,7 +750,8 @@ private:
     }
 
     [[nodiscard]] bool dack0() const {
-        return dma_state_ == s1 || dma_state_ == s2 || dma_state_ == s3 || dma_state_ == sWait;
+        return dmac_.getActiveChannel() == 0 &&
+            (dma_state_ == s1 || dma_state_ == s2 || dma_state_ == s3 || dma_state_ == sWait);
     }
 
     void setSpeakerOutput() {
@@ -776,9 +799,66 @@ private:
         }
     }
 
-    [[nodiscard]] uint32_t dmaAddressHigh(const int channel) const {
-        // The XT DMA controller drives only A16-A19 above its 16-bit address.
-        return static_cast<uint32_t>(dma_pages_[channel & 3] & 0x0f) << 16;
+    // Primary HRQ drives secondary DREQ0 (system channel 4).
+    void updateDmaCascade() {
+        secondary_dmac_.setDMARequestLine(0, dmac_.getHoldRequestLine());
+    }
+
+    // In cascade mode DACK4 grants the primary controller the bus.
+    bool acknowledgeDma() {
+        if (!secondary_dmac_.acknowledgeHold()) {
+            return false;
+        }
+        if (secondary_dmac_.getActiveChannel() == 0 && secondary_dmac_.isCascade() && !dmac_.acknowledgeHold()) {
+            secondary_dmac_.dmaCompleted();
+            return false;
+        }
+        return true;
+    }
+
+    void serviceDmaTransfer() {
+        const uint32_t address = getDMAAddress();
+        const int channel = secondary_dmac_.getActiveChannel();
+        if (channel < 0) {
+            return;
+        }
+        if (secondary_dmac_.isCascade()) {
+            if (channel != 0 || dmac_.getActiveChannel() < 0 || dmac_.isCascade()) {
+                return;
+            }
+            const bool floppy = dmac_.getActiveChannel() == 2;
+            if (floppy && dmac_.isReading()) {
+                fdc_.dmaDeviceWrite(peek(address));
+            } else if (floppy && dmac_.isWriting()) {
+                writeMemoryByte(address, fdc_.dmaDeviceRead());
+            }
+            dmac_.service();
+            if (floppy && dmac_.isAtTerminalCount()) {
+                fdc_.dmaDeviceEOP();
+            }
+            return;
+        }
+
+        if (channel == 0) {
+            // Firmware can program channel 4, but only cascade mode grants the primary controller.
+            secondary_dmac_.service();
+            return;
+        }
+
+        auto* device = word_dma_devices_[channel - 1];
+        if (secondary_dmac_.isReading() && device) {
+            const uint16_t word = peek(address) | (static_cast<uint16_t>(peek(address + 1)) << 8);
+            device->writeDmaWord(word);
+        } else if (secondary_dmac_.isWriting()) {
+            const uint16_t word = device ? device->readDmaWord() : 0xffff;
+            writeMemoryByte(address, static_cast<uint8_t>(word));
+            writeMemoryByte(address + 1, static_cast<uint8_t>(word >> 8));
+        }
+
+        secondary_dmac_.service();
+        if (device && secondary_dmac_.isAtTerminalCount()) {
+            device->dmaTerminalCount();
+        }
     }
 
     enum DMAState
@@ -815,6 +895,8 @@ private:
     uint16_t conversion_write_data_ = 0;
     bool conversion_write_valid_ = false;
     DMAC dmac_;
+    DMAC secondary_dmac_;
+    std::array<WordDmaDevice*, 3> word_dma_devices_{};
     PIC pic_;
     PIC secondary_pic_;
     RTC rtc_;
@@ -829,6 +911,9 @@ private:
     bool last_counter0_output_;
     bool last_irq6_{false};
     bool last_counter1_output_;
+    bool refresh_pending_ = false;
+    bool servicing_refresh_ = false;
+    uint8_t refresh_row_ = 0;
     bool counter2_output_;
     bool counter2_gate_;
     bool speaker_mask_;
@@ -838,7 +923,11 @@ private:
     int dma_cycles_;
     int dma_type_;
     int speaker_cycle_;
-    uint8_t dma_pages_[4];
+    // Offsets from port 80h in the AT's 74LS612. The CPU can read and write all 16 slots.
+    static constexpr std::array<unsigned, 4> kByteChannelPages{7, 3, 1, 2}; // Channels 0-3
+    static constexpr std::array<unsigned, 3> kWordChannelPages{11, 9, 10};   // Channels 5-7
+    static constexpr unsigned kRefreshPage = 15;
+    std::array<uint8_t, 16> dma_pages_{};
     bool nmi_masked_ = true;
     bool passive_or_halt_;
     DMAState dma_state_;

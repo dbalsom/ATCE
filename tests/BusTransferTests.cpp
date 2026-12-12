@@ -241,10 +241,6 @@ static void ioPortDecoding() {
 
     write(0xfc3f, 0x5a);
     require(read(0x0021) == 0x5a, "primary PIC ignores A1-A4 and A10-A15");
-    write(0x0491, 0x37);
-    require(read(0x0081) == 0x37, "DMA channel 2 page register mirrors at 0491h");
-    bus.writeMemoryByte(0x84, 0x23);
-    require(read(0x84) == 0xff, "unimplemented page register reads return open bus");
 
     write(0x046e, 0xaa);
     ticks(bus, 128);
@@ -359,6 +355,164 @@ static void wordIo() {
             "odd I/O byte travels on D15..8");
 }
 
+static void enableDmaChannelZero(Bus& bus) {
+    bus.secondaryDmac()->write(0x0b, 0xc0); // Channel 4 cascades the primary controller.
+    bus.secondaryDmac()->write(0x0a, 0);
+    bus.dmac()->write(0x0a, 0);
+}
+
+static void writePort(Bus& bus, const uint16_t port, const uint8_t value) {
+    bus.startAccess(port, BusStatus::IoWrite);
+    bus.write(value);
+}
+
+static uint8_t readPort(Bus& bus, const uint16_t port) {
+    bus.startAccess(port, BusStatus::IoRead);
+    return bus.read();
+}
+
+static void writeDmaRegister(Bus& bus, const uint16_t port, const uint16_t value) {
+    writePort(bus, port, static_cast<uint8_t>(value));
+    writePort(bus, port, static_cast<uint8_t>(value >> 8));
+}
+
+static void dmaPageRegisters() {
+    Bus bus;
+    bus.reset();
+    for (uint16_t slot = 0; slot < 16; ++slot) {
+        writePort(bus, 0x80 + slot, static_cast<uint8_t>(0xa0 + slot));
+    }
+
+    writePort(bus, 0xda, 0); // Secondary controller master clear.
+    writePort(bus, 0x0d, 0); // Primary controller master clear.
+    for (uint16_t slot = 0; slot < 16; ++slot) {
+        require(readPort(bus, 0x0490 + slot) == 0xa0 + slot, "each DMA page slot retains its own byte");
+        writePort(bus, 0x0180 + slot, 0);
+        writePort(bus, 0x0280 + slot, 0);
+        require(readPort(bus, 0x80 + slot) == 0xa0 + slot, "A8 or A9 high deselects the DMA pages");
+        writePort(bus, 0xfc90 + slot, static_cast<uint8_t>(0x5f - slot));
+        require(readPort(bus, 0x80 + slot) == 0x5f - slot, "page register mirrors share storage");
+    }
+}
+
+static void wordDma() {
+    struct Adapter : Bus::WordDmaDevice {
+        uint16_t next_word = 0x1234;
+        std::vector<uint16_t> received;
+        unsigned completions = 0;
+
+        uint16_t readDmaWord() override { return next_word++; }
+        void writeDmaWord(const uint16_t word) override { received.push_back(word); }
+        void dmaTerminalCount() override { ++completions; }
+    } adapter;
+
+    Bus bus;
+    bus.reset();
+    bus.attachWordDmaDevice(5, &adapter);
+    bus.attachWordDmaDevice(6, &adapter);
+    bus.attachWordDmaDevice(7, &adapter);
+
+    // The controllers have independent low/high byte pointers.
+    writePort(bus, 0x00, 0x78);
+    writePort(bus, 0x04c4, 0xff);
+    writePort(bus, 0x00, 0x56);
+    writePort(bus, 0xc4, 0xff);
+    require(bus.dmac()->getAddress(0) == 0x5678 && bus.secondaryDmac()->getAddress(1) == 0xffff,
+            "interleaved primary and secondary address writes retain both bytes");
+    require(readPort(bus, 0x01c4) == 0xff, "A8 deselects the secondary controller");
+
+    writeDmaRegister(bus, 0xc6, 1); // Two words starting at the last word of the page.
+    writePort(bus, 0x049b, 0x23);
+    require(readPort(bus, 0x8b) == 0x23, "channel 5 page register mirrors on the planar");
+    writePort(bus, 0xd6, 0x45); // Single transfer, device to memory.
+    bus.setDMARequestLine(5, true);
+    ticks(bus, 30);
+    require(adapter.next_word == 0x1234 && (readPort(bus, 0xd0) & 0x20), "masked DREQ5 waits for service");
+    writePort(bus, 0xd4, 1);
+    ticks(bus, 40);
+    require(bus.peek(0x23fffe) == 0x34 && bus.peek(0x23ffff) == 0x12 &&
+            bus.peek(0x220000) == 0x35 && bus.peek(0x220001) == 0x12, "word DMA wraps inside its 128 KiB page");
+    require(adapter.completions == 1 && adapter.next_word == 0x1236, "terminal count masks a held request");
+    require(readPort(bus, 0xd0) == 0x22 && readPort(bus, 0xd0) == 0x20, "status read clears TC and retains DREQ");
+    bus.setDMARequestLine(5, false);
+
+    writePort(bus, 0x89, 0x22);
+    writeDmaRegister(bus, 0xc8, 0);
+    writeDmaRegister(bus, 0xca, 1);
+    writePort(bus, 0xd6, 0xaa); // Channel 6, block read with decrement.
+    writePort(bus, 0xd2, 6); // Software request for local channel 2.
+    writePort(bus, 0xd4, 2);
+    ticks(bus, 40);
+    require(adapter.received == std::vector<uint16_t>{0x1235, 0x1234} && adapter.completions == 2,
+            "channel 6 reads little-endian words in descending address order");
+
+    writePort(bus, 0x8a, 0x55);
+    writeDmaRegister(bus, 0xcc, 2);
+    writeDmaRegister(bus, 0xce, 0);
+    writePort(bus, 0xd6, 0x57); // Channel 7, single write with auto-initialize.
+    writePort(bus, 0xd4, 3);
+    writePort(bus, 0xd2, 7);
+    ticks(bus, 30);
+    require(bus.peek(0x540004) == 0x36 && bus.peek(0x540005) == 0x12 &&
+            bus.secondaryDmac()->getAddress(3) == 2 && adapter.completions == 3,
+            "channel 7 ignores page bit zero and reloads its word address at terminal count");
+}
+
+static void floppyDmaCascade() {
+    Bus bus;
+    bus.reset();
+    std::vector<uint8_t> disk(360 * 1024);
+    disk[0] = 0x36;
+    disk[511] = 0xa5;
+    require(bus.fdc()->loadDisk(0, disk), "mount DMA test disk");
+
+    writePort(bus, 0x81, 0x12);
+    writeDmaRegister(bus, 0x04, 0xff00);
+    writeDmaRegister(bus, 0x05, 511);
+    writePort(bus, 0x0b, 0x46); // Floppy to memory on channel 2.
+    writePort(bus, 0x0a, 2);
+    writePort(bus, 0x3f2, 0x1c);
+    for (const uint8_t byte : {0x46, 0, 0, 0, 1, 2, 1, 0x1b, 0xff}) {
+        writePort(bus, 0x3f5, byte);
+    }
+
+    ticks(bus, 40);
+    require((readPort(bus, 0xd0) & 0x10) && bus.dmac()->getAddress(2) == 0xff00,
+            "primary HRQ reaches masked channel 4 without consuming floppy data");
+    writePort(bus, 0xd6, 0xc0);
+    writePort(bus, 0xd4, 0);
+    writePort(bus, 0xd2, 5);
+    writePort(bus, 0xd4, 1); // Channel 5 competes with the cascade at fixed priority.
+    ticks(bus, 30);
+    require(bus.dmac()->getAddress(2) != 0xff00 && bus.secondaryDmac()->getAddress(1) == 0,
+            "channel 4 grants the pending floppy request ahead of channel 5");
+    ticks(bus, 9000);
+    require(bus.secondaryDmac()->getAddress(1) == 1, "word channel proceeds after the primary releases HRQ");
+    require(bus.peek(0x12ff00) == 0x36 && bus.peek(0x1200ff) == 0xa5 && bus.peek(0x2ff00) == 0,
+            "floppy DMA uses 24-bit addressing and wraps inside its 64 KiB page");
+    require((readPort(bus, 0x08) & 4) && (bus.getIRQLines() & 0x40), "floppy receives terminal count and raises IRQ6");
+    require(bus.secondaryDmac()->getAddress(0) == 0 && !(readPort(bus, 0xd0) & 0x11),
+            "cascade acknowledges the primary without advancing channel 4 or setting its terminal count");
+}
+
+static void refreshWithDmaMasked() {
+    Bus bus;
+    bus.reset();
+    writePort(bus, 0x43, 0x54); // PIT channel 1, low byte, rate generator.
+    writePort(bus, 0x41, 18);
+    writePort(bus, 0x8f, 0xab);
+    unsigned rows = 0;
+    for (unsigned clock = 0; clock < 30000 && rows < 257; ++clock) {
+        bus.tick();
+        if (bus.getBusOperation() == BusStatus::MemoryRead) {
+            require(bus.getDMAAddress() == (0xab0000u | (rows & 0xff)),
+                    "refresh uses port 8Fh and wraps its row counter within the page");
+            ++rows;
+        }
+    }
+    require(rows == 257, "PIT channel 1 issues refresh cycles with both DMA controllers masked");
+}
+
 static void resetAndDma() {
     Bus bus;
     bus.reset();
@@ -371,6 +525,7 @@ static void resetAndDma() {
     require(bus.ready() && bus.peek(0xb8001) == 0, "reset cancels pending high-byte write");
 
     const auto word_clock = wordDataClock(bus, 0xb8000);
+    enableDmaChannelZero(bus);
     bus.startAccess(0xb8000, BusStatus::MemoryWrite, 2);
     bus.driveWriteData(0xa534);
     bus.dmac()->setDMARequestLine(0, true);
@@ -381,6 +536,7 @@ static void resetAndDma() {
     require(bus.ready() && bus.peek(0xb8001) == 0xa5, "word finishes before pending DMA grant");
     bus.tick();
     require(bus.getAEN(), "DMA can acquire the bus after conversion completes");
+    bus.setDMARequestLine(0, false);
 
     bus.startAccess(0xb8002, BusStatus::MemoryWrite, 2);
     bus.driveWriteData(0x9876);
@@ -402,10 +558,12 @@ static void cgaDmaTiming() {
         for (unsigned width : {1u, 2u}) {
             for (unsigned dma_clock = 0; dma_clock < 6; ++dma_clock) {
                 bus.reset();
+                enableDmaChannelZero(bus);
                 ticks(bus, phase);
                 bus.dmac()->setDMARequestLine(0, true);
                 ticks(bus, 3 + dma_clock);
                 require(bus.getAEN(), "deferred CGA test begins during DMA ownership");
+                bus.setDMARequestLine(0, false);
                 bus.startAccess(0xb8000, BusStatus::MemoryWrite, width);
                 bus.driveWriteData(0xa534);
                 unsigned timeout = 0;
@@ -429,8 +587,11 @@ static void cgaDmaTiming() {
                 bus.writeTransfer(0xb8000, width == 1 ? 0x34 : 0xa534, width, BusStatus::MemoryWrite);
                 require(bus.peek(0xb8000) == 0x34 && bus.peek(0xb8001) == (width == 1 ? 0 : 0xa5),
                     "DMA-delayed write preserves byte lanes");
-                bus.dmac()->setDMARequestLine(0, true);
-                ticks(bus, 20);
+                bus.dmac()->write(0x0a, 0); // Terminal count masked the first transfer.
+                bus.setDMARequestLine(0, true);
+                ticks(bus, 3);
+                bus.setDMARequestLine(0, false);
+                ticks(bus, 17);
                 require(bus.ready(), "later DMA does not restart a completed CGA wait");
             }
         }
@@ -545,6 +706,10 @@ int main() {
     ioPortDecoding();
     picCascade();
     wordIo();
+    dmaPageRegisters();
     resetAndDma();
+    wordDma();
+    floppyDmaCascade();
+    refreshWithDmaMasked();
     cgaDmaTiming();
 }

@@ -24,17 +24,13 @@ void DmacStatusWindow::show(bool* open) {
         return;
     }
 
-    const auto* dmac = bus->dmac();
-    if (!dmac) {
-        ImGui::Begin("DMAC Status", open);
-        ImGui::Text("No DMAC present");
-        ImGui::End();
-        return;
-    }
-
-    const auto [channels, status, command, request, mask, ack] = dmac->getDMADebugStatus();
-
     ImGui::Begin("DMAC Status", open);
+
+    const char* items[] = {"Channel 0", "Channel 1", "Channel 2 (floppy)", "Channel 3",
+                           "Channel 4 (cascade)", "Channel 5", "Channel 6", "Channel 7"};
+    ImGui::Combo("Channel", &_selectedChannel, items, IM_ARRAYSIZE(items));
+    const auto* dmac = _selectedChannel < 4 ? bus->dmac() : bus->secondaryDmac();
+    const auto [channels, status, command, request, mask, ack] = dmac->getDMADebugStatus();
 
     if (ImGui::BeginTable("dmac_regs", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_Borders)) {
         ImGui::TableNextRow();
@@ -67,11 +63,7 @@ void DmacStatusWindow::show(bool* open) {
 
     ImGui::Separator();
 
-    const char* items[] = {"Channel 0", "Channel 1", "Channel 2", "Channel 3"};
-    ImGui::Combo("##dmac_channel_combo", &_selectedChannel, items, IM_ARRAYSIZE(items));
-
-    ImGui::Separator();
-    auto& ch = channels[_selectedChannel];
+    const auto& ch = channels[_selectedChannel & 3];
 
     // Channel info table (2 columns)
     if (ImGui::BeginTable("dmac_channel", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_Borders)) {
