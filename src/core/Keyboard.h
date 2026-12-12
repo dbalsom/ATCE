@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <utility>
 
 // AT keyboard controller and a 101/102-key enhanced keyboard.
 class Keyboard {
@@ -61,6 +62,9 @@ public:
     }
 
     bool interruptPending() const { return output_.has_value() && (command_byte_ & 1); }
+    bool a20Enabled() const { return (output_port_ & kGateA20) != 0; }
+
+    bool takeCpuResetRequest() { return std::exchange(cpu_reset_requested_, false); }
 
     uint8_t readData() {
         const auto value = output_.value_or(0xff);
@@ -117,6 +121,12 @@ public:
     }
 
 private:
+    enum class DataDestination { Keyboard, CommandByte, OutputPort };
+    static constexpr uint8_t kResetInactive = 0x01;
+    static constexpr uint8_t kGateA20 = 0x02;
+    static constexpr uint8_t kOutputBufferFull = 0x10;
+    static constexpr uint8_t kInputBufferEmpty = 0x20;
+
     // The 8042 translates each set-2 byte independently. E0 and E1 pass through.
     static uint8_t translate(uint8_t byte) {
         static constexpr uint8_t table[] = {
@@ -208,8 +218,20 @@ private:
     }
 
     void controllerCommand(uint8_t command) {
-        write_command_byte_ = command == 0x60;
+        data_destination_ = DataDestination::Keyboard;
+
+        // F0h–FFh pulse the output pins selected by zero bits. Pin 0 resets the CPU.
+        if ((command & 0xf0) == 0xf0) {
+            if (!(command & kResetInactive)) {
+                cpu_reset_requested_ = true;
+            }
+            return;
+        }
+
         switch (command) {
+            case 0x60:
+                data_destination_ = DataDestination::CommandByte;
+                break;
             case 0x20:
                 replies_.push_back(command_byte_);
                 break;
@@ -231,14 +253,30 @@ private:
                 replies_.push_back(0xa0);
                 // Unlocked, normal operation, CGA.
                 break;
+            case 0xd0:
+                // The command has consumed the input byte. Sample OBF before queuing this reply.
+                replies_.push_back((output_port_ & ~(kOutputBufferFull | kInputBufferEmpty)) |
+                                   kInputBufferEmpty | (output_ ? kOutputBufferFull : 0));
+                break;
+            case 0xd1:
+                data_destination_ = DataDestination::OutputPort;
+                break;
         }
     }
 
     void dataWrite(uint8_t value) {
-        if (write_command_byte_) {
-            command_byte_ = value;
-            write_command_byte_ = false;
-            return;
+        switch (std::exchange(data_destination_, DataDestination::Keyboard)) {
+            case DataDestination::CommandByte:
+                command_byte_ = value;
+                return;
+            case DataDestination::OutputPort:
+                if ((output_port_ & kResetInactive) && !(value & kResetInactive)) {
+                    cpu_reset_requested_ = true;
+                }
+                output_port_ = value;
+                return;
+            case DataDestination::Keyboard:
+                break;
         }
 
         if (keyboard_parameter_ != 0) {
@@ -290,7 +328,9 @@ private:
     uint8_t input_ = 0;
     unsigned busy_ticks_ = 0;
     bool command_write_ = false;
-    bool write_command_byte_ = false;
+    bool cpu_reset_requested_ = false;
+    DataDestination data_destination_ = DataDestination::Keyboard;
+    uint8_t output_port_ = 0xff;
     uint8_t keyboard_parameter_ = 0;
     uint8_t scan_set_ = 2;
     uint8_t rate_ = 0x2b;

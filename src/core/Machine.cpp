@@ -58,6 +58,7 @@ Machine::Machine(CpuSelection, MachineConfig config) : config_(std::move(config)
 
 void Machine::resetCpu() {
     cpu_.reset();
+    cycles_before_reset_ = instructions_before_reset_ = 0;
     state_ = MachineState::Stopped;
     suspicious_count_ = master_remainder_ = 0;
     history_.clear();
@@ -174,7 +175,7 @@ bool Machine::tick() {
                        (pins.lowEnabled() ? std::format("{:02X}", pins.data & 0xff) : "--");
             }
             cycle_log_.push_back(std::format("{:10}   {:03X}   {:8} {:6} {:06X}   {}   {}    {}",
-                cycle.timestamp, address, phase[unsigned(cycle.phase)],
+                cycles_before_reset_ + cycle.timestamp, address, phase[unsigned(cycle.phase)],
                 cycle.phase == decltype(cycle.phase)::Idle ? "-" : cycle.halt ? "HALT" : cycle.acknowledge ? "INTA" : cycle.fetch ? "FETCH" :
                 cycle.io ? (cycle.write ? "IOW" : "IOR") : (cycle.write ? "MEMW" : "MEMR"),
                 cycle.address, transfer ? char('0' + (pins.address & 1)) : '-',
@@ -187,6 +188,14 @@ bool Machine::tick() {
         state_ = MachineState::CpuError;
         return false;
     }
+    if (bus_.takeCpuResetRequest()) {
+        cycles_before_reset_ = cycleCount();
+        instructions_before_reset_ = instructionCount();
+        cpu_.warmReset();
+        suspicious_count_ = 0;
+        return true;
+    }
+
     if (cpu_.breakpointHit()) { state_ = MachineState::BreakpointHit; return false; }
     if (cpu_.shutdown()) { state_ = MachineState::Shutdown; return false; }
     if (before_issue && (cpu_.executionUnit().executing() || instructionCount() != retired)) {

@@ -24,8 +24,8 @@ public:
     void run();
     std::string getStateString() const;
     std::string getCpuName() const { return cpuSelectionName({}); }
-    uint64_t cycleCount() const { return cpu_.cycle(); }
-    uint64_t instructionCount() const { return cpu_.instructionCount(); }
+    uint64_t cycleCount() const { return cycles_before_reset_ + cpu_.cycle(); }
+    uint64_t instructionCount() const { return instructions_before_reset_ + cpu_.instructionCount(); }
     Bus* getBus() { return &bus_; }
     uint8_t peekPhysical(uint32_t address) const { return bus_.peek(address); }
     void keyEvent(Keyboard::Key key, bool pressed) { bus_.keyEvent(key, pressed); }
@@ -69,6 +69,7 @@ private:
     MachineState state_ = MachineState::Stopped;
     std::array<uint16_t, 32> display_registers_{};
     uint64_t last_pit_ticks_ = 0;
+    uint64_t cycles_before_reset_ = 0, instructions_before_reset_ = 0;
     unsigned master_remainder_ = 0;
     std::optional<std::pair<uint16_t,uint16_t>> breakpoint_;
     bool rearm_breakpoint_ = false;

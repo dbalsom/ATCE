@@ -97,6 +97,7 @@ public:
 
     void keyEvent(Keyboard::Key key, bool pressed) { kb_.keyEvent(key, pressed); }
     void enqueueScanCode(const uint8_t scancode) { kb_.enqueueScanCode(scancode); }
+    bool takeCpuResetRequest() { return kb_.takeCpuResetRequest(); }
 
     // Read a byte from a physical address without changing bus state.
     // This allows tools (disassembler/UI) to inspect memory (RAM or ROM) directly.
@@ -176,7 +177,12 @@ public:
         if (width != 1 && (width != 2 || (address & 1))) {
             throw std::invalid_argument("a 286 bus cycle requires a byte or an aligned word");
         }
-        data_bus_ = {address & addressMask(bus_status), 0, width == 1 && !(address & 1)};
+        cpu_address_mask_ = addressMask(bus_status);
+        if (!kb_.a20Enabled() && (bus_status == BusStatus::InstructionFetch || bus_status == BusStatus::MemoryRead ||
+                                  bus_status == BusStatus::MemoryWrite)) {
+            cpu_address_mask_ &= ~(1u << 20);
+        }
+        data_bus_ = {address & cpu_address_mask_, 0, width == 1 && !(address & 1)};
         startByteAccess(data_bus_.address, bus_status);
         conversion_phase_ = ConversionPhase::Idle;
         if (width == 2 && needsDataConversion(address_, bus_status)) {
@@ -364,8 +370,7 @@ public:
     // Motherboard RAM and ROM accept either width in the original CPU cycle.
     uint16_t readTransfer(uint32_t address, unsigned width, BusStatus operation) {
         assert(width == 1 || width == 2);
-        const uint32_t mask = addressMask(operation);
-        address &= mask;
+        address &= cpu_address_mask_;
         assert(address == data_bus_.address);
         if (width == 2 && needsDataConversion(address, operation)) {
             assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
@@ -382,7 +387,7 @@ public:
     }
 
     void writeTransfer(uint32_t address, uint16_t value, unsigned width, BusStatus operation) {
-        address &= addressMask(operation);
+        address &= cpu_address_mask_;
         assert(address == data_bus_.address);
         if (width == 2 && needsDataConversion(address, operation)) {
             assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
@@ -850,6 +855,7 @@ private:
     DataBus data_bus_;
     std::optional<uint8_t> post_code_;
     uint32_t address_;
+    uint32_t cpu_address_mask_ = 0xffffff; // Sample the A20 gate at the start of each CPU transfer.
     BusStatus bus_status_;
     int cycle_;
     bool cga_wait_pending_ = false;

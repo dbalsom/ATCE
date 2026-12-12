@@ -662,6 +662,24 @@ static void keyboardController() {
     write(0x64, 0xc0);
     require((read(0x60) & 0xe0) == 0xa0, "unlocked CGA system in normal mode");
 
+    // Award switches A20 repeatedly before issuing the keyboard reset command.
+    bus.writeMemoryByte(0x200, 0x12);
+    bus.writeMemoryByte(0x100200, 0x34);
+    for (const uint8_t pins : {0xdd, 0xdf, 0xdd, 0xdf}) {
+        write(0x64, 0xd1);
+        write(0x60, pins);
+        require(!(read(0x64) & 1), "an output-port write produces no keyboard reply");
+        write(0x64, 0xd0);
+        require((read(0x60) & 0xcf) == (pins & 0xcf), "D0h reads back the programmed output pins");
+        const bool a20 = (pins & 2) != 0;
+        bus.startAccess(0x100200, BusStatus::InstructionFetch);
+        require(bus.readTransfer(0x100200, 1, BusStatus::InstructionFetch) == (a20 ? 0x34 : 0x12),
+                "the A20 gate selects the physical address on a CPU fetch");
+        bus.startAccess(0x300200, BusStatus::MemoryWrite);
+        bus.writeTransfer(0x300200, pins, 1, BusStatus::MemoryWrite);
+        require(bus.peek(a20 ? 0x300200 : 0x200200) == pins, "gating A20 preserves higher address bits");
+    }
+
     write(0x64, 0x60);
     write(0x60, 0x45);
     write(0x64, 0x20);

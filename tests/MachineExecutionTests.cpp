@@ -89,4 +89,32 @@ int main(int argc, char** argv) {
     bus->writeTransfer(0x100200, 0xabcd, 2, BusStatus::MemoryWrite);
 
     check(bus->peek(0x100201) == 0xab && bus->peek(0x201) == 0x34, "extended RAM and A20");
+
+    auto writePort = [&](uint16_t port, uint8_t value) {
+        bus->startAccess(port, BusStatus::IoWrite);
+        bus->write(value);
+    };
+    writePort(0x70, 0x0f);
+    writePort(0x71, 0x06);
+    writePort(0x80, 0x23);
+    machine.setBreakpoint(0xf000, 0xfff0);
+    machine.run();
+
+    writePort(0x64, 0xfd); // Pulse output pin 1 only.
+    machine.run_for(600);
+    check(machine.isRunning() && machine.getRealIP() == 0xe00e, "8042 leaves the halted CPU alone when pin 0 is high");
+
+    const auto haltedCycles = machine.cycleCount();
+    const auto retired = machine.instructionCount();
+    writePort(0x64, 0xfe); // Pulse the CPU reset pin.
+    machine.run_for(3000);
+    check(machine.breakpointHit() && machine.segmentBase(1) == 0xff0000, "8042 reset wakes the CPU at the reset vector");
+    check(machine.cycleCount() > haltedCycles && machine.instructionCount() == retired, "warm reset preserves machine counters");
+    bus->startAccess(0x71, BusStatus::IoRead);
+    check(bus->read() == 0x06 && bus->postCode() == 0x23 && bus->peek(0x201) == 0x34,
+          "8042 reset preserves CMOS shutdown status, POST code and RAM");
+
+    machine.run();
+    machine.run_for(3000);
+    check(machine.isRunning() && machine.getRealIP() == 0xe00e, "CPU resumes from the reset vector after one pulse");
 }
