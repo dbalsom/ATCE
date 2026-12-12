@@ -85,7 +85,8 @@ void synthesizeInstruction(InstructionQueueEntry& q, const FormattedInstruction&
         if (op == 0x0F) {
             if (f.opcode != 5 && f.opcode != 6) {
                 if (f.opcode > 3) {
-                    unsupported("two-byte instruction-unit opcode " + hex(f.opcode, 2));
+                    s.unsupportedReason = "two-byte instruction-unit opcode " + hex(f.opcode, 2);
+                    return;
                 }
 
                 modrm(false);
@@ -95,9 +96,11 @@ void synthesizeInstruction(InstructionQueueEntry& q, const FormattedInstruction&
                 const auto extension = q.physical.reg.require();
 
                 if (f.opcode==0) {
-                    if (extension>5) { unsupported("system group 0F00 extension " + std::to_string(extension)); }
+                    if (extension > 5) {
+                        s.unsupportedReason = "system group 0F00 extension " + std::to_string(extension);
+                    }
                 } else if (f.opcode==1 && extension > 4 && extension != 6) {
-                    unsupported("system group 0F01 extension " + std::to_string(extension));
+                    s.unsupportedReason = "system group 0F01 extension " + std::to_string(extension);
                 }
             }
         } else if (op == 0xF5 || (op >= 0xF8 && op <= 0xFD)) {
@@ -210,7 +213,7 @@ void synthesizeInstruction(InstructionQueueEntry& q, const FormattedInstruction&
                 literal(Literal::Imm);
             }
         } else {
-            unsupported("instruction-unit operand controls for opcode " + hex(op, 2));
+            s.unsupportedReason = "instruction-unit operand controls for opcode " + hex(op, 2);
         }
     } catch (const Unsupported& error) {
         // Report the error only if the execution unit issues this instruction. A branch may discard it first.
