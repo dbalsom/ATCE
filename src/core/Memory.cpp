@@ -69,7 +69,18 @@ void Memory::loadBiosChips(Chips chips, const std::optional<uint32_t> base) {
 }
 
 void Memory::installBios(const uint32_t size, Chips chips, const std::optional<uint32_t> base) {
+    // CRC-32/ISO-HDLC over the BIOS bytes in CPU address order, counting the reset alias only once.
+    constexpr uint32_t reflectedPolynomial = 0xedb88320;
+    uint32_t crc = 0xffffffff;
+    for (uint32_t i = 0; i < size; ++i) {
+        crc ^= chips[i & 1][i >> 1];
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            crc = (crc & 1) ? (crc >> 1) ^ reflectedPolynomial : crc >> 1;
+        }
+    }
+
     install(base.value_or(0x100000 - size), std::move(chips), RomKind::Bios, kAddressSpace - size);
+    bios_crc32_ = ~crc;
 }
 
 void Memory::mountRom(uint32_t base, const std::span<const uint8_t> image) {

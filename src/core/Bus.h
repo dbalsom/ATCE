@@ -53,7 +53,7 @@ public:
         uint16_t value() const { return lowEnabled() ? data : uint16_t(data >> 8); }
     };
     const DataBus& dataBus() const { return data_bus_; }
-    std::optional<uint8_t> awardPostCode() const { return award_post_code_; }
+    std::optional<uint8_t> postCode() const { return post_code_; }
 
     Bus() {
         pit_.setGate(0, true);
@@ -122,7 +122,7 @@ public:
     void reset() {
         memory_.clearRam();
         data_bus_ = {};
-        award_post_code_.reset();
+        post_code_.reset();
         nmi_masked_ = true;
         dmac_.reset();
         secondary_dmac_.reset();
@@ -405,6 +405,11 @@ public:
             return;
         }
 
+        // The POST card observes the port on the bus before the planar decodes its aliases.
+        if (address_ == 0x0080) {
+            post_code_ = data;
+        }
+
         switch (decodeIoPort(address_)) {
             case 0x00:
                 dmac_.write(address_ & 0x0f, data);
@@ -442,9 +447,6 @@ public:
                 break;
             case 0x80:
                 dma_pages_[address_ & 0x0f] = data;
-                break;
-            case 0x0300:
-                award_post_code_ = data;
                 break;
             case 0x03d0:
                 cga_.writeIO(address_ & 0x0f, data);
@@ -846,7 +848,7 @@ private:
 
     Memory memory_;
     DataBus data_bus_;
-    std::optional<uint8_t> award_post_code_;
+    std::optional<uint8_t> post_code_;
     uint32_t address_;
     BusStatus bus_status_;
     int cycle_;

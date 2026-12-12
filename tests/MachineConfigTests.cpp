@@ -119,6 +119,7 @@ secondary_vhd = 'disk1.vhd'
         const auto config = loadMachineConfig(app / "machine.toml", {});
         Machine machine({}, config);
         auto& bus = *machine.getBus();
+        check(bus.memory().biosCrc32() == 0x3400b7f3, "CRC-32 covers the system BIOS image once");
         check(bus.peek(0xe0000) == 0xea && bus.peek(0xfffff0) == 0xea && !bus.isRom(0xffff0),
               "configured BIOS base and reset alias");
         check(bus.fdc()->hasDisk(0) && bus.fdc()->isWriteProtected(0), "configured floppy mounted read-only");
@@ -212,6 +213,8 @@ secondary_vhd = 'disk1.vhd'
         const auto split = loadMachineConfig(app / "split.toml", {});
         {
             Machine paired({}, split);
+            check(paired.getBus()->memory().biosCrc32() == bus.memory().biosCrc32(),
+                  "split chips and a contiguous BIOS have the same checksum");
             for (uint32_t i = 0; i < bios.size(); ++i) {
                 check(paired.peekPhysical(0xfffff0 + i) == static_cast<uint8_t>(bios[i]) &&
                       paired.peekPhysical(0x0ffff0 + i) == static_cast<uint8_t>(bios[i]), "interleaved BIOS bytes");

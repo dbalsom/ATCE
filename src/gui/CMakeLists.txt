@@ -1,4 +1,5 @@
 target_sources(${EXECUTABLE_NAME} PRIVATE
+    AwardPostCodes.h
     CpuStatusWindow.cpp
     CpuStatusWindow.h
     CycleLogWindow.cpp
@@ -12,6 +13,7 @@ target_sources(${EXECUTABLE_NAME} PRIVATE
     DisplayDebugWindow.h
     DmacStatusWindow.cpp
     DmacStatusWindow.h
+    Ibm5170PostCodes.h
     imgui_memory_editor.h
     InstructionHistoryWindow.cpp
     InstructionHistoryWindow.h
@@ -19,6 +21,8 @@ target_sources(${EXECUTABLE_NAME} PRIVATE
     MemoryViewerWindow.h
     PicStatusWindow.cpp
     PicStatusWindow.h
+    PostCardWindow.cpp
+    PostCardWindow.h
     StackViewerWindow.cpp
     StackViewerWindow.h
     VideoCardStatusWindow.cpp

@@ -37,6 +37,7 @@ public:
 
     void loadBios(std::span<const uint8_t> image, std::optional<uint32_t> base = {});
     void loadBiosChips(Chips chips, std::optional<uint32_t> base = {});
+    [[nodiscard]] std::optional<uint32_t> biosCrc32() const { return bios_crc32_; }
     void mountRom(uint32_t base, std::span<const uint8_t> image);
     void mountRomChips(uint32_t base, Chips chips);
 
@@ -60,6 +61,7 @@ private:
     using RomBanks = std::array<std::vector<RomMapping>, 2>;
     Chips ram_;
     RomBanks roms_;
+    std::optional<uint32_t> bios_crc32_;
 
     const RomMapping* findRom(const uint32_t address) const {
         const uint32_t word = address >> 1;

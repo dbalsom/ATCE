@@ -415,6 +415,7 @@ static void dmaPageRegisters() {
         writePort(bus, 0xfc90 + slot, static_cast<uint8_t>(0x5f - slot));
         require(readPort(bus, 0x80 + slot) == 0x5f - slot, "page register mirrors share storage");
     }
+    require(bus.postCode() == 0xa0, "only a write to exact port 80h also updates the POST card");
 }
 
 static void wordDma() {
@@ -719,19 +720,29 @@ static void keyboardController() {
     expectBytes({0x1e, 0x9e});
 }
 
+static void postCard() {
+    Bus bus;
+    bus.reset();
+    writePort(bus, 0x0080, 0x00);
+    require(bus.postCode() == 0, "port 80h latches even a zero checkpoint");
+
+    writePort(bus, 0x0080, 0x13);
+
+    for (const uint16_t port : {0x0081, 0x0090, 0x0300, 0x0480}) {
+        writePort(bus, port, 0xff);
+    }
+
+    readPort(bus, 0x0080);
+    require(bus.postCode() == 0x13, "the POST card retains its checkpoint across reads and unrelated writes");
+
+    bus.reset();
+    require(!bus.postCode(), "reset clears the POST card");
+}
+
 int main() {
     keyboardController();
     systemControlPortB();
-    {
-        Bus bus;
-        for (unsigned port : {0x0300u, 0x0301u, 0x0700u, 0xff00u, 0x0080u}) {
-            bus.startAccess(port, BusStatus::IoWrite, 1);
-            bus.writeTransfer(port, port == 0x0300 ? 0x02 : 0xff, 1, BusStatus::IoWrite);
-        }
-        require(bus.awardPostCode() == 0x02, "only port 0300h updates the Award POST code");
-        bus.reset();
-        require(!bus.awardPostCode(), "reset clears the Award POST code");
-    }
+    postCard();
 
     cgaByteTiming();
     nativeMemory();

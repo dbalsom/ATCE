@@ -47,6 +47,7 @@
 #include "gui/DmacStatusWindow.h"
 #include "gui/MemoryViewerWindow.h"
 #include "gui/PicStatusWindow.h"
+#include "gui/PostCardWindow.h"
 #include "gui/StackViewerWindow.h"
 #include "gui/VideoCardStatusWindow.h"
 #include "gui/imgui_memory_editor.h"
@@ -133,6 +134,7 @@ struct AppContext
     uint8_t uploaded_cga_border{0};
 
     bool show_about{false};
+    bool show_post_card{false};
     bool show_demo{false};
     bool show_io_debug{false};
 
@@ -827,6 +829,8 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         }
 
         if (ImGui::BeginMenu("Machine")) {
+            ImGui::MenuItem("POST Card", nullptr, &app->show_post_card);
+            ImGui::Separator();
             if (ImGui::MenuItem("Reboot")) {
                 app->resetMachine();
             }
@@ -936,6 +940,10 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
     if (app->show_demo) {
         ImGui::ShowDemoWindow();
+    }
+
+    if (app->show_post_card) {
+        showPostCardWindow(*app->machine->getBus(), app->show_post_card);
     }
 
     if (app->show_io_debug) {
