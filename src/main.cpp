@@ -830,6 +830,24 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
         if (ImGui::BeginMenu("Machine")) {
             ImGui::MenuItem("POST Card", nullptr, &app->show_post_card);
+            if (ImGui::BeginMenu("Send")) {
+                const auto keyItem = [&](const char* label, std::initializer_list<SDL_Scancode> keys) {
+                    if (ImGui::MenuItem(label)) {
+                        sendKeyCombination(*app->machine->getBus(), app->guest_keys_down, keys);
+                    }
+                };
+                keyItem("Ctrl+Alt+Esc", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_ESCAPE});
+                keyItem("Ctrl+Alt+Del", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_DELETE});
+                ImGui::Separator();
+                keyItem("Pause", {SDL_SCANCODE_PAUSE});
+                keyItem("Break", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_PAUSE});
+                keyItem("Print Screen", {SDL_SCANCODE_PRINTSCREEN});
+                keyItem("SysRq (Alt+Print Screen)", {SDL_SCANCODE_LALT, SDL_SCANCODE_PRINTSCREEN});
+                ImGui::Separator();
+                keyItem("Alt+Tab", {SDL_SCANCODE_LALT, SDL_SCANCODE_TAB});
+                keyItem("Ctrl+Esc", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_ESCAPE});
+                ImGui::EndMenu();
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Reboot")) {
                 app->resetMachine();

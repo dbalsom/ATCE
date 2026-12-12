@@ -822,6 +822,39 @@ static void keyboardController() {
     expectBytes({0xe0, 0x2a, 0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xaa,
                  0xe1, 0x1d, 0x45, 0xe1, 0x9d, 0xc5});
 
+    std::array<bool, SDL_SCANCODE_COUNT> held{};
+    sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_ESCAPE});
+    expectBytes({0x1d, 0x38, 0x01, 0x81, 0xb8, 0x9d});
+
+    sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_DELETE});
+    expectBytes({0x1d, 0x38, 0xe0, 0x53, 0xe0, 0xd3, 0xb8, 0x9d});
+
+    sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_PAUSE});
+    expectBytes({0x1d, 0xe0, 0x46, 0xe0, 0xc6, 0x9d});
+
+    sendKeyCombination(bus, held, {SDL_SCANCODE_PAUSE});
+    expectBytes({0xe1, 0x1d, 0x45, 0xe1, 0x9d, 0xc5});
+
+    sendKeyCombination(bus, held, {SDL_SCANCODE_PRINTSCREEN});
+    expectBytes({0xe0, 0x2a, 0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xaa});
+
+    sendKeyCombination(bus, held, {SDL_SCANCODE_LALT, SDL_SCANCODE_PRINTSCREEN});
+    expectBytes({0x38, 0x54, 0xd4, 0xb8});
+
+    sendKeyCombination(bus, held, {SDL_SCANCODE_LALT, SDL_SCANCODE_TAB});
+    expectBytes({0x38, 0x0f, 0x8f, 0xb8});
+
+    sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_ESCAPE});
+    expectBytes({0x1d, 0x01, 0x81, 0x9d});
+
+    held[SDL_SCANCODE_LCTRL] = true;
+    bus.keyEvent(keyboardKey(SDL_SCANCODE_LCTRL), true);
+    expectBytes({0x1d});
+    sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_PAUSE});
+    expectBytes({0xe0, 0x46, 0xe0, 0xc6});
+    bus.keyEvent(keyboardKey(SDL_SCANCODE_LCTRL), false);
+    expectBytes({0x9d});
+
     write(0x64, 0x60);
     write(0x60, 0x05); // Disable controller translation.
     write(0x60, 0xf2);

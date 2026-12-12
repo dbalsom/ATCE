@@ -2,8 +2,11 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
-#include "../core/Keyboard.h"
+#include "../core/Bus.h"
 #include <SDL3/SDL_scancode.h>
+#include <array>
+#include <initializer_list>
+#include <iterator>
 
 // Use physical key positions so the guest can apply its own keyboard layout.
 inline Keyboard::Key keyboardKey(SDL_Scancode key) {
@@ -112,5 +115,21 @@ inline Keyboard::Key keyboardKey(SDL_Scancode key) {
         case SDL_SCANCODE_PRINTSCREEN: return {0x7c, Keyboard::KeyKind::PrintScreen};
         case SDL_SCANCODE_PAUSE: return {0x77, Keyboard::KeyKind::Pause};
         default: return {};
+    }
+}
+
+// Press the chord in order, then release only the keys the menu pressed.
+inline void sendKeyCombination(Bus& bus, const std::array<bool, SDL_SCANCODE_COUNT>& guest_keys_down,
+                               std::initializer_list<SDL_Scancode> keys) {
+    for (const auto key : keys) {
+        if (!guest_keys_down[key]) {
+            bus.keyEvent(keyboardKey(key), true);
+        }
+    }
+
+    for (auto it = std::rbegin(keys); it != std::rend(keys); ++it) {
+        if (!guest_keys_down[*it]) {
+            bus.keyEvent(keyboardKey(*it), false);
+        }
     }
 }
