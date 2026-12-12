@@ -101,6 +101,9 @@ int main() {
         writeFile(app / "option.bin", std::string_view("\xb8\x34\x12\xf4", 4));
         writeFile(app / "floppy.img", std::string(360 * 1024, '\0'));
         writeFile(app / "machine.toml", R"(
+[memory]
+conventional_kib = 512
+extended_kib = 1024
 [bios]
 path = 'bios.bin'
 address = 0x0E0000
@@ -119,6 +122,20 @@ secondary_vhd = 'disk1.vhd'
         const auto config = loadMachineConfig(app / "machine.toml", {});
         Machine machine({}, config);
         auto& bus = *machine.getBus();
+        bus.writeMemoryByte(0x7ffff, 0x5a);
+        bus.writeMemoryByte(0x80000, 0x12);
+        const auto ram = bus.memory().conventionalRamImage();
+        check(ram.size() == 512 * 1024 && ram.back() == 0x5a && bus.peek(0x80000) == 0xff,
+              "512 KiB configuration limits both mapped RAM and the RAM dump");
+        bus.startAccess(0x80000, BusStatus::MemoryRead, 2);
+        check(!bus.ready(), "an unpopulated address above 512 KiB uses the ISA bus");
+        machine.resetMachine();
+        check(bus.peek(0x7ffff) == 0 && bus.peek(0x80000) == 0xff, "reset preserves installed RAM size");
+        bus.writeMemoryByte(0x100000, 0x81);
+        bus.writeMemoryByte(0x1fffff, 0x82);
+        bus.writeMemoryByte(0x200000, 0x83);
+        check(bus.peek(0x100000) == 0x81 && bus.peek(0x1fffff) == 0x82 && bus.peek(0x200000) == 0xff,
+              "1 MiB of extended RAM maps at 1 MiB independently of conventional RAM");
         check(bus.memory().biosCrc32() == 0x3400b7f3, "CRC-32 covers the system BIOS image once");
         check(bus.peek(0xe0000) == 0xea && bus.peek(0xfffff0) == 0xea && !bus.isRom(0xffff0),
               "configured BIOS base and reset alias");
@@ -273,6 +290,11 @@ even = 'low.bin'
             board.writeMemoryByte(0x205, 0xc2);
 
             const auto dump = board.memory().conventionalRamImage();
+            check(dump.size() == 0xa0000, "omitting the memory setting installs 640 KiB");
+            board.writeMemoryByte(0xfdffff, 0x5a);
+            board.writeMemoryByte(0xfe0000, 0xa5);
+            check(board.peek(0xfdffff) == 0x5a && board.peek(0xfe0000) == 0xff,
+                  "default extended RAM ends below the system ROM reservation");
             check(dump[0x204] == 0x38 && dump[0x205] == 0xc2, "RAM dump preserves physical byte order");
 
             std::vector<uint8_t> odd_length(17);
@@ -288,7 +310,26 @@ even = 'low.bin'
             }
         }
 
+        writeFile("no-extended.toml", "[memory]\nextended_kib = 0\n");
+        {
+            Machine base_only({}, loadMachineConfig("no-extended.toml", {}));
+            auto& board = *base_only.getBus();
+            board.writeMemoryByte(0x100000, 0x5a);
+            check(board.peek(0x100000) == 0xff && board.peek(0x9ffff) == 0,
+                  "disabling extended RAM keeps the default conventional RAM");
+        }
+
         auto bad = config;
+        for (const auto value : {"641", "-1", "512.5", "'512'"}) {
+            writeFile("bad.toml", std::string("[memory]\nconventional_kib = ") + value);
+            expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "memory.conventional_kib");
+        }
+
+        for (const auto value : {"15233", "-1", "1024.5", "'1024'"}) {
+            writeFile("bad.toml", std::string("[memory]\nextended_kib = ") + value);
+            expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "memory.extended_kib");
+        }
+
         bad.roms[1].address = 0xc8002;
         expectFailure([&]{ Machine rejected({}, bad); }, "overlaps ROM");
 

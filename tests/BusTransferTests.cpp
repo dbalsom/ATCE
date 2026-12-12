@@ -128,7 +128,8 @@ static void nativeMemory() {
     require(!bus.isRom(0xfffff0), "reset vector is unmapped until firmware is supplied");
     bus.loadBios(std::vector<uint8_t>(8192, 0x90));
     bus.reset();
-    for (uint32_t address : {0x100u, 0x102u, 0xb7ffeu}) {
+
+    for (uint32_t address : {0x100u, 0x102u, 0x9fffeu}) {
         bus.startAccess(address, BusStatus::MemoryWrite, 2);
         bus.driveWriteData(0xa534);
         require(bus.ready(), "motherboard RAM does not add conversion waits");
@@ -138,13 +139,16 @@ static void nativeMemory() {
         require(bus.ready() && bus.readTransfer(address, 2, BusStatus::MemoryRead) == 0xa534,
             "native RAM word read");
     }
+
     bus.startAccess(0xfe000, BusStatus::InstructionFetch, 2);
     require(bus.ready() && bus.readTransfer(0xfe000, 2, BusStatus::InstructionFetch) ==
         (bus.peek(0xfe000) | (bus.peek(0xfe001) << 8)), "motherboard ROM fetch bypasses conversion");
 
     const auto last_rom_byte = bus.peek(0xffffff);
+
     splitWord(bus, 0x101, 0x6e2f);
     require(bus.peek(0x101) == 0x2f && bus.peek(0x102) == 0x6e, "unaligned word across two RAM rows");
+
     splitWord(bus, 0xffffff, 0x5a12);
     require(bus.peek(0) == 0x5a && bus.peek(0xffffff) == last_rom_byte, "24-bit wrap preserves ROM protection");
 }
@@ -152,41 +156,59 @@ static void nativeMemory() {
 static void isaMemory() {
     Bus bus;
     bus.reset();
+    splitWord(bus, 0x9ffff, 0xa534);
+    require(bus.peek(0x9ffff) == 0x34 && bus.peek(0xa0000) == 0xff, "conventional RAM ends at 640 KiB");
+    bus.writeMemoryByte(0xb07d0, 0xa5); // Award probes for monochrome video RAM here.
+    require(bus.peek(0xb07d0) == 0xff, "the CGA-only machine leaves monochrome video memory unmapped");
+
     for (unsigned phase = 0; phase < 16; ++phase) {
         for (uint32_t address : {0xb7fffu, 0xb8000u, 0xbbffeu, 0xbbfffu, 0xbc000u, 0xbfffeu, 0xbffffu}) {
             ticks(bus, phase);
+
             if (address & 1) {
                 splitWord(bus, address, 0xa534);
-                require(bus.peek(address) == 0x34 && bus.peek(address + 1) == (address == 0xbffff ? 0xff : 0xa5),
-                        "split word crosses the RAM, CGA or open-bus boundary");
+                require(bus.peek(address) == (address == 0xb7fff ? 0xff : 0x34) &&
+                        bus.peek(address + 1) == (address == 0xbffff ? 0xff : 0xa5),
+                        "only the bytes within the CGA aperture reach video RAM");
+
                 bus.reset();
                 continue;
             }
+
             const auto low_clock = byteDataClock(bus, address);
             const auto word_clock = wordDataClock(bus, address);
+
             bus.startAccess(address, BusStatus::MemoryWrite, 2);
             bus.driveWriteData(0xa534);
             require(!bus.ready(), "ISA word holds READY at T1");
+
             ticks(bus, low_clock - 1);
             require(!bus.ready(), "ISA word holds READY at T2");
+
             bus.tick();
             require(!bus.ready() && bus.peek(address) == 0x34 && bus.peek(address + 1) != 0xa5,
                 "first ISA memory byte commits alone while the CPU waits");
+
             ticks(bus, word_clock - low_clock - 1);
             require(!bus.ready() && bus.peek(address + 1) != 0xa5, "high byte waits for its own data phase");
+
             bus.tick();
             const auto high = address + 1 == 0xc0000 ? 0xff : 0xa5;
             require(bus.ready() && bus.peek(address + 1) == high, "READY rises after the high memory byte");
+
             bus.writeTransfer(address, 0xa534, 2, BusStatus::MemoryWrite);
 
             const auto read_low_clock = byteDataClock(bus, address);
             const auto read_word_clock = wordDataClock(bus, address);
+
             bus.startAccess(address, BusStatus::MemoryRead, 2);
             ticks(bus, read_low_clock);
             require(!bus.ready(), "ISA word read holds READY after its low byte");
+
             ticks(bus, read_word_clock - read_low_clock);
             require(bus.ready() && bus.readTransfer(address, 2, BusStatus::MemoryRead) == ((high << 8) | 0x34),
                 "ISA memory assembles both bytes");
+
             bus.reset();
         }
     }
@@ -198,8 +220,10 @@ static void isaMemory() {
     require(bus.peek(0xbc000) == 0x78 && bus.peek(0xb8001) == 0, "CGA mirror and byte lane are preserved");
 
     bus.cga()->writeMem(1, 0x12);
+
     const auto fetch_low_clock = byteDataClock(bus, 0xbc000);
     const auto fetch_word_clock = wordDataClock(bus, 0xbc000);
+
     bus.startAccess(0xbc000, BusStatus::InstructionFetch, 2);
     ticks(bus, fetch_low_clock);
     bus.cga()->writeMem(0, 0x99);
@@ -207,12 +231,14 @@ static void isaMemory() {
     ticks(bus, fetch_word_clock - fetch_low_clock);
     require(bus.ready() && bus.readTransfer(0xbc000, 2, BusStatus::InstructionFetch) == 0x5678,
         "CGA fetch latches each byte on its separate data phase");
+
     bus.cga()->writeMem(1, 0xee);
     require(bus.readTransfer(0xbc000, 2, BusStatus::InstructionFetch) == 0x5678,
         "CPU completion consumes latched ISA data without reading the device again");
 
     bus.startAccess(0xc0000, BusStatus::MemoryRead, 2);
     require(!bus.ready(), "unpopulated expansion memory is still on ISA");
+
     ticks(bus, 6);
     require(bus.ready() && bus.readTransfer(0xc0000, 2, BusStatus::MemoryRead) == 0xffff,
         "unpopulated ISA memory returns open bus");
@@ -245,12 +271,14 @@ static void ioPortDecoding() {
     write(0x046e, 0xaa);
     ticks(bus, 128);
     require((read(0x0064) & 1) && read(0x046a) == 0x55, "8042 status and data mirrors share the output buffer");
+
     write(0x046f, 3);
     require((read(0x0061) & 3) == 3, "odd keyboard-bank ports select system port B");
 
     write(0x07d6, 15); // 6845 cursor address low register.
     write(0x03d7, 0x52);
     require(read(0x03d5) == 0x52 && read(0x07d7) == 0x52, "CGA decodes its own index and data mirrors");
+
     write(0x03c5, 0x99);
     require(read(0x03d5) == 0x52 && read(0x03c5) == 0xff, "the EGA port range does not select CGA");
     require(read(0x03f4) != 0xff && read(0x03e4) == 0xff && read(0x03fc) == 0xff &&
@@ -283,13 +311,17 @@ static void picCascade() {
 
     bus.setIRQLine(12, true);
     require(!bus.interruptPending(), "masked IRQ12 leaves the cascade low");
+
     bus.setIRQLine(11, true);
     require(bus.interruptPending() && acknowledge() == 0x73, "IRQ11 immediately supplies its secondary vector");
+
     bus.setIRQLine(11, false);
     out(0xa1, 0xe7);
     require(!bus.interruptPending(), "IRQ12 waits while IRQ11 is in service");
+
     out(0xa0, 0x20);
     require((bus.getIRQLines() & 4) && !bus.interruptPending(), "secondary EOI raises IRQ2 for pending IRQ12");
+
     out(0x20, 0x20);
     require(bus.interruptPending() && acknowledge() == 0x74, "primary EOI admits the next cascaded interrupt");
 }
@@ -303,19 +335,23 @@ static void wordIo() {
     ticks(bus, 12);
     require(!bus.ready() && bus.dmac()->getDMADebugStatus().channels[0].baseAddress == 0,
         "converter waits for CPU write data without deadlocking its handoff");
+
     bus.driveWriteData(0x3412);
     bus.tick();
     auto state = bus.dmac()->getDMADebugStatus();
     require(!bus.ready() && state.channels[0].baseAddress == 0x12 && state.channels[0].baseWordCount == 0,
         "low I/O byte commits before the high I/O byte");
+
     bus.driveWriteData(0xffff);
     ticks(bus, 4);
     require(!bus.ready() && bus.dmac()->getDMADebugStatus().channels[0].baseWordCount == 0,
         "second I/O cycle includes the device wait state");
+
     bus.tick();
     state = bus.dmac()->getDMADebugStatus();
     require(bus.ready() && state.channels[0].baseWordCount == 0x3400,
         "READY rises only after both I/O writes using latched data");
+
     bus.dmac()->write(0, 0x99);
     bus.writeTransfer(0, 0x3412, 2, BusStatus::IoWrite);
     require(bus.dmac()->getDMADebugStatus().channels[0].baseAddress == 0x99,
@@ -329,15 +365,18 @@ static void wordIo() {
     bus.startAccess(0, BusStatus::IoRead, 2);
     ticks(bus, 2);
     require(!bus.ready(), "first I/O cycle includes a wait state");
+
     bus.tick();
     // Change address after its low byte was read; preserve the byte pointer.
     bus.dmac()->write(0, 0xab);
     bus.dmac()->write(0, 0xcd);
     ticks(bus, 4);
     require(!bus.ready(), "READY remains low between I/O reads");
+
     bus.tick();
     require(bus.ready() && bus.readTransfer(0, 2, BusStatus::IoRead) == 0x7812,
         "I/O word read latches low address and high count at separate times");
+
     bus.dmac()->write(1, 0xff);
     bus.dmac()->write(1, 0xee);
     require(bus.readTransfer(0, 2, BusStatus::IoRead) == 0x7812, "I/O completion does not reread ports");
@@ -346,10 +385,12 @@ static void wordIo() {
     bus.driveWriteData(0x9876);
     ticks(bus, 8);
     require(bus.ready(), "word I/O write completes with stable CPU data");
+
     bus.writeTransfer(0x10082, 0x9876, 2, BusStatus::IoWrite);
     bus.startAccess(0x10082, BusStatus::IoRead, 2);
     ticks(bus, 8);
     require(bus.readTransfer(0x10082, 2, BusStatus::IoRead) == 0x9876, "I/O addresses wrap at 16 bits");
+
     bus.startAccess(0x83, BusStatus::IoRead, 1);
     require(bus.readTransfer(0x83, 1, BusStatus::IoRead) == 0x98 && bus.dataBus().data == 0x9800,
             "odd I/O byte travels on D15..8");

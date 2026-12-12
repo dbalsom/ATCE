@@ -25,6 +25,12 @@ path = 'roms/system.bin'
 # even = 'roms/option-low.bin'
 # odd  = 'roms/option-high.bin'
 
+[memory]
+# Conventional RAM in KiB, starting at address 0. The default and maximum is 640 (ends at 0x9FFFF).
+conventional_kib = 640
+# Extended RAM starts at 1 MiB. Set to 0 to disable it or 1024 for 1 MiB of extended RAM.
+extended_kib = 15232
+
 [storage]
 # Optional raw floppy image in drive A, mounted write-protected.
 # floppy0 = 'disks/boot.img'

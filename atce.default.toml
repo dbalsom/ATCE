@@ -4,5 +4,9 @@
 even = 'roms/BIOS_5170_20OCT87_U27_AWARD_3.03GS_27256.BIN'
 odd  = 'roms/BIOS_5170_20OCT87_U47_AWARD_3.03GS_27256.BIN'
 
+[memory]
+conventional_kib = 640
+extended_kib = 0
+
 [storage]
 nvram = 'state/at.nvram'

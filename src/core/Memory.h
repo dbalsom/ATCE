@@ -15,14 +15,16 @@ class Memory {
 public:
     using Chips = std::array<std::vector<uint8_t>, 2>; // even (D7..0), odd (D15..8)
     static constexpr uint32_t kAddressSpace = 1u << 24;
-    static constexpr uint32_t kConventionalSize = 0xb8000;
-    static constexpr uint32_t kExtendedEnd = 0xff0000;
+    static constexpr uint32_t kMaxConventionalKiB = 640;
+    static constexpr uint32_t kExtendedBase = 0x100000;
+    // The 5170 reserves the top 128 KiB of its address space for system ROM.
+    static constexpr uint32_t kMaxExtendedKiB = (0xfe0000 - kExtendedBase) / 1024;
 
-    Memory();
+    explicit Memory(uint32_t conventional_kib = kMaxConventionalKiB, uint32_t extended_kib = kMaxExtendedKiB);
     void clearRam();
 
-    static bool isRam(const uint32_t a) {
-        return a < kConventionalSize || (a >= 0x100000 && a < kExtendedEnd);
+    [[nodiscard]] bool isRam(const uint32_t a) const {
+        return a < conventional_bytes_ || (a >= kExtendedBase && a < extended_end_);
     }
 
     uint8_t readRam(const uint32_t a) const {
@@ -59,6 +61,8 @@ private:
         RomKind kind;
     };
     using RomBanks = std::array<std::vector<RomMapping>, 2>;
+    const uint32_t conventional_bytes_;
+    const uint32_t extended_end_;
     Chips ram_;
     RomBanks roms_;
     std::optional<uint32_t> bios_crc32_;

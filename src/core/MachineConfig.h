@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
+#include "Memory.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -30,6 +31,8 @@ struct MachineConfig {
     std::filesystem::path nvram;
     std::filesystem::path primary_vhd;
     std::filesystem::path secondary_vhd;
+    uint32_t conventional_kib = Memory::kMaxConventionalKiB;
+    uint32_t extended_kib = Memory::kMaxExtendedKiB;
 };
 
 // An explicit file is required to exist. Otherwise try atce.toml in the

@@ -24,9 +24,19 @@ Memory::Chips splitImage(const std::span<const uint8_t> image) {
 
 } // namespace
 
-Memory::Memory() {
+Memory::Memory(const uint32_t conventional_kib, const uint32_t extended_kib)
+    : conventional_bytes_(conventional_kib * 1024u), extended_end_(kExtendedBase + extended_kib * 1024u) {
+    if (conventional_kib > kMaxConventionalKiB) {
+        throw std::invalid_argument("conventional RAM cannot extend above 0xA0000");
+    }
+
+    if (extended_kib > kMaxExtendedKiB) {
+        throw std::invalid_argument("extended RAM cannot extend into the ROM region at 0xFE0000");
+    }
+
+    const uint32_t ram_end = extended_kib == 0 ? conventional_bytes_ : extended_end_;
     for (auto& lane : ram_) {
-        lane.resize(kExtendedEnd / 2);
+        lane.resize(ram_end / 2);
     }
 }
 
@@ -37,9 +47,9 @@ void Memory::clearRam() {
 }
 
 std::vector<uint8_t> Memory::conventionalRamImage() const {
-    std::vector<uint8_t> bytes(kConventionalSize);
+    std::vector<uint8_t> bytes(conventional_bytes_);
 
-    for (uint32_t a = 0; a < kConventionalSize; ++a) {
+    for (uint32_t a = 0; a < conventional_bytes_; ++a) {
         bytes[a] = readRam(a);
     }
 

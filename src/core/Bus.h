@@ -55,7 +55,8 @@ public:
     const DataBus& dataBus() const { return data_bus_; }
     std::optional<uint8_t> postCode() const { return post_code_; }
 
-    Bus() {
+    explicit Bus(const uint32_t conventional_kib = Memory::kMaxConventionalKiB,
+                 const uint32_t extended_kib = Memory::kMaxExtendedKiB) : memory_(conventional_kib, extended_kib) {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
         // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.
@@ -103,7 +104,7 @@ public:
     // This allows tools (disassembler/UI) to inspect memory (RAM or ROM) directly.
     [[nodiscard]] uint8_t peek(const uint32_t address) const {
         if (const auto* byte = memory_.romByte(address)) { return *byte; }
-        if (Memory::isRam(address)) { return memory_.readRam(address); }
+        if (memory_.isRam(address)) { return memory_.readRam(address); }
         if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
             return cga_.readMem(address - CGA_ADDRESS);
         }
@@ -113,7 +114,7 @@ public:
     // Debug writes use the same writable RAM and CGA regions as CPU writes.
     void writeMemoryByte(uint32_t address, uint8_t data) {
         if (isRom(address)) { return; }
-        if (Memory::isRam(address)) {
+        if (memory_.isRam(address)) {
             memory_.writeRam(address, data);
         } else if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
             cga_.writeMem(address - CGA_ADDRESS, data);
@@ -664,7 +665,7 @@ private:
             operation == BusStatus::InstructionFetch) {
             // Either native socket selects a 16-bit word on the motherboard.
             // An empty socket can return open bus on its half of that cycle.
-            return address >= Memory::kConventionalSize && address < 0x100000 &&
+            return address < 0x100000 && !memory_.isRam(address) &&
                    !memory_.isNativeRom(address) && !memory_.isNativeRom(address | 1u);
         }
         return false;

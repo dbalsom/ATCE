@@ -51,13 +51,32 @@ std::optional<uint32_t> readAddress(const toml::table& table) {
     return static_cast<uint32_t>(address->get());
 }
 
+void readRamSize(const toml::table& table, std::string_view key, uint32_t max_kib, uint32_t& size_kib) {
+    const auto* node = table.get(key);
+    if (!node) {
+        return;
+    }
+
+    const auto* value = node->as_integer();
+    if (!value || value->get() < 0 || value->get() > max_kib) {
+        throw std::runtime_error(std::format("memory.{} must be an integer from 0 to {}", key, max_kib));
+    }
+    size_kib = static_cast<uint32_t>(value->get());
+}
+
 MachineConfig readConfig(const fs::path& file) {
     std::ifstream input(file, std::ios::binary);
     if (!input) { throw std::runtime_error("cannot open configuration file"); }
     const auto root = toml::parse(input);
-    asTable(root, "configuration", {"bios", "rom", "storage"});
+    asTable(root, "configuration", {"bios", "rom", "storage", "memory"});
     MachineConfig config;
     const auto directory = file.parent_path();
+    if (const auto* node = root.get("memory")) {
+        const auto& table = asTable(*node, "memory", {"conventional_kib", "extended_kib"});
+        readRamSize(table, "conventional_kib", Memory::kMaxConventionalKiB, config.conventional_kib);
+        readRamSize(table, "extended_kib", Memory::kMaxExtendedKiB, config.extended_kib);
+    }
+
     if (const auto* node = root.get("bios")) {
         const auto& table = asTable(*node, "bios", {"path", "even", "odd", "address"});
         config.bios = readPath(table, "path", directory);
