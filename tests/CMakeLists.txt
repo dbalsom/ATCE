@@ -24,3 +24,7 @@ add_test(NAME bus_transfer COMMAND bus_transfer_tests)
 add_executable(rtc_tests RtcTests.cpp)
 target_link_libraries(rtc_tests PRIVATE xtce_core)
 add_test(NAME rtc COMMAND rtc_tests)
+
+add_executable(pit_tests PitTests.cpp)
+target_link_libraries(pit_tests PRIVATE xtce_core)
+add_test(NAME pit COMMAND pit_tests)

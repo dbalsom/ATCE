@@ -233,8 +233,7 @@ static void ioPortDecoding() {
     write(0x0043, 0x10); // Channel 0, mode 0, low byte only.
     write(0x0044, 0x35);
     write(0x0140, 0x99);
-    bus.pit()->tick();
-    bus.pit()->tick();
+    bus.pit()->tick(); // The first clock loads 35h into the counting element.
     write(0x0443, 0); // Latch channel 0 before reading it through each mirror.
     require(read(0x0040) == 0x35 && read(0x0044) == 0x35 && read(0x0440) == 0x35,
             "0040h, 0044h and 0440h select PIT channel 0");

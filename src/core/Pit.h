@@ -1,35 +1,48 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
-#ifndef PIT_H
-#define PIT_H
+#pragma once
 #include <cstdint>
+#include <optional>
 
-class PIT
-{
+// Intel 8254 programmable interval timer. One tick advances all three channels by one CLK pulse.
+class PIT {
 public:
     void reset() {
         ticks_ = 0;
         for (auto& counter : counters_) {
-            counter.reset();
+            const bool gate = counter.gate;
+            counter = Counter{};
+            counter.gate = gate; // The motherboard still drives the same GATE pin.
         }
     }
 
     void stubInit() {
         for (auto& counter : counters_) {
-            counter.stubInit();
+            counter.program(0x34);
+            counter.gate = true;
+            counter.write(0xff);
+            counter.write(0xff);
+            counter.tick();
         }
     }
 
     void write(const uint32_t address, const uint8_t data) {
-        if (address == 3) {
-            const int counter = data >> 6;
-            if (counter == 3) {
-                return;
-            }
-            counters_[counter].control(data & 0x3f);
-        }
-        else {
+        if (address != 3) {
             counters_[address].write(data);
+            return;
+        }
+
+        const unsigned channel = data >> 6;
+        if (channel == 3) {
+            for (unsigned i = 0; i < 3; ++i) {
+                if (data & (2u << i)) {
+                    counters_[i].readBack(data);
+                }
+            }
+        } else if ((data & kAccessMask) == 0) {
+            counters_[channel].latchCount();
+        } else {
+            counters_[channel].program(data & 0x3f);
         }
     }
 
@@ -40,397 +53,270 @@ public:
         return counters_[address].read();
     }
 
-    // Tick the PIT once.
     void tick() {
-        ticks_++;
+        ++ticks_;
         for (auto& counter : counters_) {
             counter.tick();
         }
     }
 
-    // Return the number of PIT ticks since reset.
-    [[nodiscard]]
-    uint64_t getTicks() const {
-        return ticks_;
-    }
-
+    [[nodiscard]] uint64_t getTicks() const { return ticks_; }
     void setGate(const int counter, const bool gate) { counters_[counter].setGate(gate); }
+    [[nodiscard]] bool getOutput(const int counter) const { return counters_[counter].output; }
 
-    [[nodiscard]]
-    bool getOutput(const int counter) const {
-        return counters_[counter].output;
-    }
-
-    // int getMode(int counter) { return _counters[counter]._control; }
 private:
-    enum State
-    {
-        stateWaitingForCount,
-        stateCounting,
-        stateWaitingForGate,
-        stateGateRose,
-        stateLoadDelay,
-        statePulsing
-    };
+    static constexpr uint8_t kAccessMask = 0x30;
+    static constexpr uint8_t kLowOnly = 0x10;
+    static constexpr uint8_t kHighOnly = 0x20;
+    static constexpr uint8_t kLowThenHigh = 0x30;
+    static constexpr uint8_t kBcd = 0x01;
+    static constexpr uint8_t kOutputHigh = 0x80;
+    static constexpr uint8_t kNullCount = 0x40;
+    static constexpr uint8_t kSkipCountLatch = 0x20;
+    static constexpr uint8_t kSkipStatusLatch = 0x10;
 
-    struct Counter
-    {
-        void reset() {
-            value = 0;
-            count = 0;
-            first_byte = true;
-            latched = false;
-            output = true;
-            control_byte = 0x30;
-            state = stateWaitingForCount;
+    enum class Mode { TerminalCount, OneShot, RateGenerator, SquareWave, SoftwareStrobe, HardwareStrobe };
+    enum class State { AwaitingCount, AwaitingTrigger, LoadNextClock, Counting, PastTerminal };
+
+    struct Counter {
+        uint8_t control = kLowThenHigh;
+        Mode mode = Mode::TerminalCount;
+        State state = State::AwaitingCount;
+        uint16_t reload = 0; // Count register written through the data port.
+        uint16_t value = 0;  // Counting element sampled by reads and latch commands.
+        std::optional<uint16_t> latched_count;
+        std::optional<uint8_t> latched_status;
+        std::optional<uint8_t> written_low;
+        bool read_high_next = false;
+        bool null_count = true;
+        bool odd_high_half = false;
+        bool gate = false;
+        bool output = true;
+
+        void program(const uint8_t word) {
+            control = word;
+            unsigned mode_bits = (word >> 1) & 7;
+            if (mode_bits >= 6) {
+                mode_bits -= 4; // Encodings 6 and 7 select modes 2 and 3.
+            }
+            mode = static_cast<Mode>(mode_bits);
+            output = mode != Mode::TerminalCount;
+            state = State::AwaitingCount;
+            null_count = true;
+            read_high_next = false;
+            written_low.reset();
+            latched_count.reset();
+            latched_status.reset();
         }
 
-        void stubInit() {
-            value = 0xffff;
-            count = 0xffff;
-            first_byte = true;
-            latched = false;
-            output = true;
-            control_byte = 0x34;
-            state = stateCounting;
-            gate = true;
+        void latchCount() {
+            if (!latched_count) {
+                latched_count = value;
+            }
         }
 
-        void write(const uint8_t data) {
-            write_byte = data;
-            have_write_byte = true;
+        void readBack(const uint8_t command) {
+            if (!(command & kSkipCountLatch)) {
+                latchCount();
+            }
+            if (!(command & kSkipStatusLatch) && !latched_status) {
+                latched_status = control | (output ? kOutputHigh : 0) | (null_count ? kNullCount : 0);
+            }
         }
 
         uint8_t read() {
-            if (!latched) {
-                latch = count;
+            if (latched_status) {
+                const uint8_t status = *latched_status;
+                latched_status.reset();
+                return status;
             }
-            switch (control_byte & 0x30) {
-                case 0x10:
-                    latched = false;
-                    return latch & 0xff;
-                case 0x20:
-                    latched = false;
-                    return latch >> 8;
-                case 0x30:
-                    if (first_byte) {
-                        first_byte = false;
-                        return latch & 0xff;
-                    }
-                    first_byte = true;
-                    latched = false;
-                    return latch >> 8;
-                default:
-                    break;
+
+            const uint16_t count = latched_count.value_or(value);
+            const auto access = control & kAccessMask;
+            if (access == kLowThenHigh && !read_high_next) {
+                read_high_next = true;
+                return static_cast<uint8_t>(count);
             }
-            // This should never happen.
-            return 0;
+
+            const bool high = access == kHighOnly || read_high_next;
+            read_high_next = false;
+            latched_count.reset();
+            return static_cast<uint8_t>(high ? count >> 8 : count);
         }
 
-        // Tick the counter once.
+        void write(const uint8_t data) {
+            const auto access = control & kAccessMask;
+            if (mode == Mode::TerminalCount) {
+                output = false;
+                state = State::AwaitingCount;
+            }
+
+            if (access == kLowThenHigh && !written_low) {
+                written_low = data;
+                return;
+            }
+
+            if (access == kLowOnly) {
+                reload = data;
+            } else {
+                reload = static_cast<uint16_t>((data << 8) | written_low.value_or(0));
+                written_low.reset();
+            }
+            null_count = true;
+
+            switch (mode) {
+                case Mode::TerminalCount:
+                case Mode::SoftwareStrobe:
+                    state = State::LoadNextClock;
+                    break;
+                case Mode::RateGenerator:
+                case Mode::SquareWave:
+                    if (state == State::AwaitingCount) {
+                        state = State::LoadNextClock;
+                    }
+                    break;
+                case Mode::OneShot:
+                case Mode::HardwareStrobe:
+                    if (state == State::AwaitingCount) {
+                        state = State::AwaitingTrigger;
+                    }
+                    break;
+            }
+        }
+
+        void setGate(const bool level) {
+            if (gate == level) {
+                return;
+            }
+            gate = level;
+
+            switch (mode) {
+                case Mode::TerminalCount:
+                case Mode::SoftwareStrobe:
+                    // GATE enables counting in these modes.
+                    return;
+
+                case Mode::RateGenerator:
+                case Mode::SquareWave:
+                    if (!gate) {
+                        output = true;
+                        return;
+                    }
+                    break;
+
+                case Mode::OneShot:
+                case Mode::HardwareStrobe:
+                    if (!gate) {
+                        return;
+                    }
+                    break;
+            }
+
+            // A rising edge reloads the programmed count on the next clock.
+            if (state != State::AwaitingCount) {
+                state = State::LoadNextClock;
+            }
+        }
+
+        void loadCount() {
+            value = reload;
+            null_count = false;
+            state = State::Counting;
+            if (mode == Mode::SquareWave) {
+                odd_high_half = output && (reload & 1);
+                value &= 0xfffe;
+            }
+        }
+
+        void decrement() {
+            if (!(control & kBcd) || (value & 0x000f)) {
+                --value;
+            } else if (value & 0x00f0) {
+                value -= 0x10 - 9;
+            } else if (value & 0x0f00) {
+                value -= 0x100 - 0x99;
+            } else if (value & 0xf000) {
+                value -= 0x1000 - 0x999;
+            } else {
+                value = 0x9999;
+            }
+        }
+
+        void tickToTerminal(const bool output_at_zero) {
+            decrement();
+            if (value == 0 && state == State::Counting) {
+                output = output_at_zero;
+                state = State::PastTerminal;
+            }
+        }
+
         void tick() {
-            switch (control_byte & 0x0e) {
-                case 0x00: // Interrupt on Terminal Count
-                    if (state == stateLoadDelay) {
-                        state = stateCounting;
-                        value = count;
-                        break;
-                    }
-                    if (gate && state == stateCounting) {
-                        countDown();
-                        if (value == 0) {
-                            output = true;
-                        }
-                    }
-                    break;
-                case 0x02: // Programmable One-Shot
-                    if (state == stateLoadDelay) {
-                        state = stateWaitingForGate;
-                        break;
-                    }
-                    if (state == stateGateRose) {
-                        output = false;
-                        value = count;
-                        state = stateCounting;
-                    }
-                    countDown();
-                    if (value == 0) {
-                        output = true;
-                        state = stateWaitingForGate;
-                    }
-                    break;
-                case 0x04:
-                case 0x0c: // Rate Generator
-                    if (state == stateLoadDelay) {
-                        state = stateCounting;
-                        value = count;
-                        break;
-                    }
-                    if (gate && state == stateCounting) {
-                        countDown();
-                        if (value == 1) {
-                            output = false;
-                        }
-                        if (value == 0) {
-                            output = true;
-                            value = count;
-                        }
-                    }
-                    break;
-                case 0x06:
-                case 0x0e: // Square Wave Rate Generator
-                    if (state == stateLoadDelay) {
-                        state = stateCounting;
-                        value = count;
-                        break;
-                    }
-                    if (gate && state == stateCounting) {
-                        if ((value & 1) != 0) {
-                            if (!output) {
-                                countDown();
-                                countDown();
-                            }
-                        }
-                        else {
-                            countDown();
-                        }
-                        countDown();
-                        if (value == 0) {
-                            output = !output;
-                            value = count;
-                        }
-                    }
-                    break;
-                case 0x08: // Software Triggered Strobe
-                    if (state == stateLoadDelay) {
-                        state = stateCounting;
-                        value = count;
-                        break;
-                    }
-                    if (state == statePulsing) {
-                        output = true;
-                        state = stateWaitingForCount;
-                    }
-                    if (gate && state == stateCounting) {
-                        countDown();
-                        if (value == 0) {
-                            output = false;
-                            state = statePulsing;
-                        }
-                    }
-                    break;
-                case 0x0a: // Hardware Triggered Strobe
-                    if (state == stateLoadDelay) {
-                        state = stateWaitingForGate;
-                        break;
-                    }
-                    if (state == statePulsing) {
-                        output = true;
-                        state = stateWaitingForCount;
-                    }
-                    if (state == stateGateRose) {
-                        output = false;
-                        value = count;
-                        state = stateCounting;
-                    }
-                    if (state == stateCounting) {
-                        countDown();
-                        if (value == 1) {
-                            output = false;
-                        }
-                        if (value == 0) {
-                            output = true;
-                            state = stateWaitingForGate;
-                        }
-                    }
-                    break;
-                default:
-                    break;
+            if (state == State::LoadNextClock) {
+                output = mode != Mode::TerminalCount && mode != Mode::OneShot;
+                loadCount();
+                return;
             }
-            if (have_write_byte) {
-                have_write_byte = false;
-                switch (control_byte & 0x30) {
-                    case 0x10:
-                        load(write_byte);
-                        break;
-                    case 0x20:
-                        load(write_byte << 8);
-                        break;
-                    case 0x30:
-                        if (first_byte) {
-                            low_byte = write_byte;
-                            first_byte = false;
-                        }
-                        else {
-                            load((write_byte << 8) + low_byte);
-                            first_byte = true;
-                        }
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
 
-        void countDown() {
-            if ((control_byte & 1) == 0) {
-                --value;
+            if (state != State::Counting && state != State::PastTerminal) {
                 return;
             }
-            if ((value & 0xf) != 0) {
-                --value;
-                return;
-            }
-            if ((value & 0xf0) != 0) {
-                value -= (0x10 - 9);
-                return;
-            }
-            if ((value & 0xf00) != 0) {
-                value -= (0x100 - 0x99);
-                return;
-            }
-            value -= (0x1000 - 0x999);
-        }
 
-        void load(const uint16_t new_count) {
-            count = new_count;
-            switch (control_byte & 0x0e) {
-                case 0x00: // Interrupt on Terminal Count
-                    // Every completed mode 0 write reloads the counting element.
-                    state = stateLoadDelay;
-                    output = false;
-                    break;
-                case 0x02: // Programmable One-Shot
-                    if (state != stateCounting) {
-                        state = stateLoadDelay;
+            if (state == State::PastTerminal) {
+                output = true; // A strobe stays low for exactly one clock.
+            }
+
+            switch (mode) {
+                case Mode::TerminalCount:
+                    if (gate) {
+                        tickToTerminal(true);
                     }
                     break;
-                case 0x04:
-                case 0x0c: // Rate Generator
-                    if (state == stateWaitingForCount) {
-                        state = stateLoadDelay;
+
+                case Mode::OneShot:
+                    tickToTerminal(true);
+                    break;
+
+                case Mode::RateGenerator:
+                    if (gate) {
+                        decrement();
+                        if (value == 0) {
+                            loadCount();
+                        }
+                        output = value != 1;
                     }
                     break;
-                case 0x06:
-                case 0x0e: // Square Wave Rate Generator
-                    if (state == stateWaitingForCount) {
-                        state = stateLoadDelay;
+
+                case Mode::SquareWave:
+                    if (!gate) {
+                        break;
                     }
 
+                    // With an odd divisor, zero is visible for the last clock of the high half.
+                    if (!(odd_high_half && value == 0)) {
+                        decrement();
+                        decrement();
+                        if (value != 0 || odd_high_half) {
+                            break;
+                        }
+                    }
+
+                    output = !output;
+                    loadCount();
                     break;
-                case 0x08: // Software Triggered Strobe
-                    if (state == stateWaitingForCount) {
-                        state = stateLoadDelay;
+
+                case Mode::SoftwareStrobe:
+                    if (gate) {
+                        tickToTerminal(false);
                     }
                     break;
-                case 0x0a: // Hardware Triggered Strobe
-                    if (state != stateCounting) {
-                        state = stateLoadDelay;
-                    }
-                    break;
-                default:
+
+                case Mode::HardwareStrobe:
+                    tickToTerminal(false);
                     break;
             }
         }
-
-        void control(const uint8_t control) {
-            int command = control & 0x30;
-            if (command == 0) {
-                latch = value;
-                latched = true;
-                return;
-            }
-            control_byte = control;
-            first_byte = true;
-            latched = false;
-            state = stateWaitingForCount;
-            switch (control_byte & 0x0e) {
-                case 0x00: // Interrupt on Terminal Count
-                    output = false;
-                    break;
-                case 0x02: // Programmable One-Shot
-                    output = true;
-                    break;
-                case 0x04:
-                case 0x0c: // Rate Generator
-                    output = true;
-                    break;
-                case 0x06:
-                case 0x0e: // Square Wave Rate Generator
-                    output = true;
-                    break;
-                case 0x08: // Software Triggered Strobe
-                    output = true;
-                    break;
-                case 0x0a: // Hardware Triggered Strobe
-                    output = true;
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        void setGate(const bool new_gate) {
-            if (gate == new_gate) {
-                // No change
-                return;
-            }
-
-            switch (control_byte & 0x0e) {
-                case 0x00: // Interrupt on Terminal Count
-                    break;
-                case 0x02: // Programmable One-Shot
-                    if (new_gate) {
-                        state = stateGateRose;
-                    }
-                    break;
-                case 0x04:
-                case 0x0c: // Rate Generator
-                    if (!new_gate) {
-                        output = true;
-                    }
-                    else {
-                        value = count;
-                    }
-                    break;
-                case 0x06:
-                case 0x0e: // Square Wave Rate Generator
-                    if (!new_gate) {
-                        output = true;
-                    }
-                    else {
-                        value = count;
-                    }
-                    break;
-                case 0x08: // Software Triggered Strobe
-                    break;
-                case 0x0a: // Hardware Triggered Strobe
-                    if (new_gate) {
-                        state = stateGateRose;
-                    }
-                    break;
-                default:
-                    break;
-            }
-            gate = new_gate;
-        }
-
-        uint16_t count;
-        uint16_t value;
-        uint16_t latch;
-        uint8_t control_byte;
-        uint8_t low_byte;
-        bool gate;
-        bool output;
-        bool first_byte;
-        bool latched;
-        State state;
-        uint8_t write_byte;
-        bool have_write_byte;
     };
 
     uint64_t ticks_{0};
-    Counter counters_[3] = {};
+    Counter counters_[3]{};
 };
-
-#endif // PIT_H
