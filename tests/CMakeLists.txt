@@ -13,6 +13,10 @@ add_executable(machine_config_tests MachineConfigTests.cpp)
 target_link_libraries(machine_config_tests PRIVATE xtce_core)
 add_test(NAME machine_config COMMAND machine_config_tests)
 
+add_executable(ide_tests IdeTests.cpp)
+target_link_libraries(ide_tests PRIVATE xtce_core)
+add_test(NAME ide COMMAND ide_tests "${PROJECT_SOURCE_DIR}/atce.default.toml")
+
 add_executable(test_bus_tests TestBusTests.cpp)
 target_link_libraries(test_bus_tests PRIVATE xtce_core)
 add_test(NAME test_bus COMMAND test_bus_tests)

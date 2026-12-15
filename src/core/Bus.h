@@ -17,6 +17,7 @@
 #include "Cga.h"
 #include "Dmac.h"
 #include "Fdc.h"
+#include "IdeController.h"
 #include "Keyboard.h"
 #include "Pic.h"
 #include "Pit.h"
@@ -56,7 +57,8 @@ public:
     std::optional<uint8_t> postCode() const { return post_code_; }
 
     explicit Bus(const uint32_t conventional_kib = Memory::kMaxConventionalKiB,
-                 const uint32_t extended_kib = Memory::kMaxExtendedKiB) : memory_(conventional_kib, extended_kib) {
+                 const uint32_t extended_kib = Memory::kMaxExtendedKiB)
+        : memory_(conventional_kib, extended_kib), ide_(14318180 / 3) {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
         // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.
@@ -77,6 +79,7 @@ public:
     PIC* pic() { return &pic_; }
     RTC& rtc() { return rtc_; }
     PIT* pit() { return &pit_; }
+    IdeController& ide() { return ide_; }
     FDC* fdc() { return &fdc_; }
     DMAC* dmac() { return &dmac_; }
     DMAC* secondaryDmac() { return &secondary_dmac_; }
@@ -136,6 +139,7 @@ public:
         system_control_b_ = kDisableParityCheck | kDisableChannelCheck;
         pit_.setGate(2, false);
         last_counter2_output_ = pit_.getOutput(2);
+        ide_.reset();
         fdc_.reset();
         kb_.reset();
         cga_.reset();
@@ -215,6 +219,12 @@ public:
             rtc_clock_ -= 14318180;
             rtc_.tick();
             setIRQLine(8, rtc_.interruptPending());
+        }
+        if (ide_.isEnabled()) {
+            if (ide_.isBusy()) {
+                ide_.tick();
+            }
+            setIRQLine(14, ide_.interruptPending());
         }
         cga_.tick3();
         pit_phase_++;
@@ -377,8 +387,8 @@ public:
             assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
             data_bus_.drive(conversion_read_data_);
         } else if (operation == BusStatus::IoRead) {
-            assert(width == 1 && address == address_ && operation == bus_status_);
-            data_bus_.drive(read());
+            assert(address == address_ && operation == bus_status_);
+            data_bus_.drive(width == 2 ? ide_.readData() : read());
         } else {
             data_bus_.data = 0;
             if (data_bus_.lowEnabled()) { data_bus_.data = peek(address); }
@@ -397,8 +407,12 @@ public:
         }
         data_bus_.drive(value);
         if (operation == BusStatus::IoWrite) {
-            assert(width == 1 && address == address_ && operation == bus_status_);
-            write(uint8_t(data_bus_.value()));
+            assert(address == address_ && operation == bus_status_);
+            if (width == 2) {
+                ide_.writeData(value);
+            } else {
+                write(uint8_t(data_bus_.value()));
+            }
         } else {
             if (data_bus_.lowEnabled()) { writeMemoryByte(address, uint8_t(data_bus_.data)); }
             if (data_bus_.highEnabled()) { writeMemoryByte(address | 1u, uint8_t(data_bus_.data >> 8)); }
@@ -457,6 +471,11 @@ public:
             case 0x03d0:
                 cga_.writeIO(address_ & 0x0f, data);
                 break;
+            case IdeController::kDataPort:
+            case IdeController::kControlPort:
+                ide_.writeRegister(address_, data);
+                setIRQLine(14, ide_.interruptPending());
+                break;
             case 0x03f0:
                 fdc_.writeIO(address_ - 0x03f0, data);
                 break;
@@ -512,6 +531,12 @@ public:
                     return dma_pages_[address_ & 0x0f];
                 case 0x03d0:
                     return cga_.readIO(address_ & 0x0f);
+                case IdeController::kDataPort:
+                case IdeController::kControlPort: {
+                    const auto value = ide_.readRegister(address_);
+                    setIRQLine(14, ide_.interruptPending());
+                    return value;
+                }
                 case 0x03f0:
                     return fdc_.readIO(address_ - 0x03f0);
                 default:
@@ -649,6 +674,10 @@ private:
 
         // The IBM CGA checks A4-A9. The AT diskette adapter uses its primary port range.
         if ((port & 0x03f0) == 0x03d0) { return 0x03d0; }
+        if (port >= IdeController::kDataPort && port <= IdeController::kDataPort + 7) {
+            return IdeController::kDataPort;
+        }
+        if (port == IdeController::kControlPort) { return port; }
         if (port >= 0x03f0 && port <= 0x03f7) { return 0x03f0; }
         return port;
     }
@@ -659,7 +688,8 @@ private:
 
     bool needsDataConversion(uint32_t address, BusStatus operation) const {
         if (operation == BusStatus::IoRead || operation == BusStatus::IoWrite) {
-            return true;
+            // Only the ATA data register connects both ISA byte lanes.
+            return address != IdeController::kDataPort;
         }
         if (operation == BusStatus::MemoryRead || operation == BusStatus::MemoryWrite ||
             operation == BusStatus::InstructionFetch) {
@@ -876,6 +906,7 @@ private:
     unsigned rtc_clock_ = 0;
     PIT pit_;
     CGA cga_;
+    IdeController ide_;
     FDC fdc_;
     Keyboard kb_;
     uint8_t system_control_b_ = kDisableParityCheck | kDisableChannelCheck;

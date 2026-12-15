@@ -50,6 +50,11 @@ Machine::Machine(CpuSelection, MachineConfig config)
             throw std::runtime_error(std::format("[[rom]] at {:#08x}: {}", rom.address, error.what()));
         }
     }
+    for (unsigned device = 0; device < config_.device_vhd.size(); ++device) {
+        if (!config_.device_vhd[device].empty()) {
+            bus_.ide().mount(device, config_.device_vhd[device]);
+        }
+    }
     resetMachine();
     if (!config_.floppy0.empty()) {
         bus_.fdc()->loadDisk(0, readImage(config_.floppy0, std::numeric_limits<size_t>::max()), true);

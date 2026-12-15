@@ -1,14 +1,26 @@
-# ATCE
+![ATCE Logo](doc/img/ATCE.svg)
 
 ATCE (AT Cycle-Exact) is an IBM AT emulator with a microcode-based 80286 CPU core.
 
-The SDL3 frontend includes CGA video, keyboard, floppy, PC speaker, and an ImGui debugger. 
+The SDL3 frontend includes a live ImGui-based debugger.
 
-This is a work in progress. The motherboard currently uses a single interrupt controller, XT DMA, and XT keyboard hardware. A20 is enabled.
+> [!WARNING]
+> ATCE is a work in progress.
+> Disassembly of the 286 microcode is not fully complete - ATCE paves over a lot of gaps to make itself functional.
+>
+> ATCE is also not yet fully cycle-exact.
+
+> [!WARNING]
+> ATCE is currently **very slow**. You'll need a modern CPU, preferably one less than five years old.
 
 ## Build
 
-Use a C++20 compiler with `std::format` support and CMake. Initialize the dependencies and build the application and regression tests from the repository root.
+Use a C++20 compiler with `std::format` support and [CMake](https://cmake.org/).
+Build ATCE and its regression tests from the repository root.
+
+ATCE includes SDL dependencies as submodules. Pass `--recurse-submodules` to `git clone` to fetch them.
+
+### Build Example
 
 ```sh
 git submodule update --init SDL SDL_image SDL_mixer imgui
@@ -24,13 +36,13 @@ Launch `build/Release/atce` (`atce.exe` on Windows).
 
 ```sh
 atce --config atce.example.toml --benchmark
-atce --floppy0 disk.img
+atce --floppy0 boot.img
 atce --bios firmware.bin
 ```
 
-## Benchmark
+## Benchmarking
 
-`--benchmark` runs the motherboard headless up to the BIOS bootstrap interrupt (`INT 19h`). `--floppy0` mounts a raw image in drive A with write protection. `--bios` accepts a 16-byte to 64 KiB ROM with its reset entry 16 bytes from the end.
+`--benchmark` runs the motherboard headless up to the BIOS bootstrap interrupt (`INT 19h`).
 
 ## Machine configuration
 
@@ -41,33 +53,44 @@ atce --config machines/at.toml
 atce --config machines/at.toml --benchmark
 ```
 
-Both the GUI and benchmark use the same settings. Without `--config`, ATCE searches for `atce.toml` in the working directory and then in the SDL application directory. It repeats that search for `atce.default.toml` if no user configuration exists. The example loads a user-supplied AT BIOS from `roms/system.bin`. Paths inside TOML are relative to the configuration file. The `--bios` and `--floppy0` switches override their respective file paths for one run and resolve relative to the working directory.
+Both the GUI and benchmark use the same settings. Without `--config`, ATCE searches for `atce.toml` in the working
+directory and then in the SDL application directory. If not found it will look for `atce.default.toml`.
 
-| Setting                                        | Meaning                                                                                                                                                                                                                                                                                        |
-|------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `memory.conventional_kib`                      | Conventional RAM starting at physical address zero, in whole KiB from 0 to 640. The default of 640 maps RAM through `0x9FFFF`. |
-| `memory.extended_kib`                          | Extended RAM starting at `0x100000`, in whole KiB. Set to 0 to disable it. The default and maximum is 15232 KiB, ending at `0xFDFFFF`. |
-| `bios.path`                                    | System BIOS image, 16 bytes through 64 KiB.                                                                                                                                                                                                                                                    |
-| `bios.even`, `bios.odd`                        | Two equal-length chip dumps at an even base. Each chip is mapped to its own bus lane at both BIOS addresses.                                                                                                                                                                                   |
-| `bios.address`                                 | Physical base of the system BIOS. Defaults to 1 MiB minus the image size, with mirroring at the end of the address space for the RESET vector.                                                                                                                                                 
-| `[[rom]]`                                      | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. Each chip starts at the first address of its parity at or above the base, then advances by two. Overlap is checked independently for each lane. |
-| `storage.floppy0`                              | Optional raw floppy image for drive A, mounted write-protected.                                                                                                                                                                                                                                |
-| `storage.nvram`                                | Optional raw 64-byte RTC/CMOS image. The default configuration uses `state/at.nvram`.                                                                                                                                                                                                          |
-| `storage.primary_vhd`, `storage.secondary_vhd` | Image filenames reserved for the future hard-disk controller.                                                                                                                                                                                                                                  |
+The example loads a user-supplied AT BIOS from `roms/system.bin`. Paths inside TOML are relative to the configuration
+file.
 
-ATCE creates a missing CMOS image with the host's local date and time and empty BIOS configuration RAM.
-Guest writes are saved to the image. On startup the clock is advanced by the time since the image was last written,
-using its modification timestamp.
+Use `--floppy0` to mount a write-protected raw image in drive A or `--bios` to load a 16-byte to 64 KiB BIOS
+with its reset entry 16 bytes from the end. Both options override the configuration for one run and resolve
+paths relative to the working directory.
+
+| Setting | Meaning |
+| --- | --- |
+| `memory.conventional_kib` | Conventional RAM starting at physical address zero, in whole KiB from 0 to 640. The default of 640 maps RAM through `0x9FFFF`. |
+| `memory.extended_kib` | Extended RAM starting at `0x100000`, in whole KiB. Set to 0 to disable it. If you omit this setting, ATCE maps the full 15232 KiB through `0xFDFFFF`. |
+| `bios.path` | System BIOS image, 16 bytes through 64 KiB. |
+| `bios.even`, `bios.odd` | Two equal-length chip dumps at an even base. Each chip is mapped to its own bus lane at both BIOS addresses. |
+| `bios.address` | Physical base of the system BIOS. Defaults to 1 MiB minus the image size, with mirroring at the end of the address space for the RESET vector. |
+| `[[rom]]` | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. Each chip starts at the first address of its parity at or above the base, then advances by two. Overlap is checked independently for each lane. |
+| `storage.floppy0` | Optional raw floppy image for drive A, mounted write-protected. |
+| `storage.nvram` | Optional raw 64-byte RTC/CMOS image. The default configuration uses `state/at.nvram`. |
+| `storage.device0_vhd`, `storage.device1_vhd` | Fixed VHDs for the two devices on the primary IDE channel. See [IDE setup](packaging/xub/README.md). |
+
+## CMOS NVRAM
+
+When you set `storage.nvram`, ATCE saves the guest's CMOS settings in that file. If it doesn't exist yet, ATCE
+creates it with the host's local date and time and an empty BIOS configuration. On subsequent boots, ATCE uses
+the file's modification time to advance the clock by the time spent offline.
+
+With a new CMOS image, the Award BIOS may pause for F1 during POST. For unattended benchmarks, save the machine
+settings in BIOS Setup first and use the same `storage.nvram` file.
+
+## Video
+
+ATCE currently emulates a CGA card.
 
 ## ROMs
 
-The [default configuration](atce.default.toml) uses the [Award 3.03GS BIOS](https://minuszerodegrees.net/bios/bios.htm).
-Put both ROM files in `roms/`, relative to the configuration file, or set `bios.even` and `bios.odd` to their local
-paths.
-No copyrighted ROMs are included in the repository or ATCE release distributions.
-
-On the 5170, ROM socket `U27` supplies even bytes and socket `U47` supplies odd bytes. The 286's reset vector at
-physical address `FFFFF0h` usually is a far jump to the start of the BIOS at `F000:E05B` in the low BIOS mapping.
+See the [ROM setup instructions](roms/README.md) for the system BIOS and the bundled IDE option ROM.
 
 ## 80286 SingleStepTests
 

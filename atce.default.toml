@@ -10,3 +10,10 @@ extended_kib = 0
 
 [storage]
 nvram = 'state/at.nvram'
+# device0_vhd = 'hdd/system.vhd'
+# device1_vhd = 'hdd/data.vhd'
+
+# XTIDE Universal BIOS for the primary IDE controller.
+[[rom]]
+path = 'roms/ide_at.bin'
+address = 0xC8000

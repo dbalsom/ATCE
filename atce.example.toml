@@ -13,15 +13,16 @@ path = 'roms/system.bin'
 # even = 'roms/BIOS_5170_20OCT87_U27_AWARD_3.03GS_27256.BIN'
 # odd  = 'roms/BIOS_5170_20OCT87_U47_AWARD_3.03GS_27256.BIN'
 
-# Add one [[rom]] entry for each additional read-only physical mapping.
-# [[rom]]
-# path = 'roms/option.bin'
-# address = 0x0C8000
+# Use the XTIDE Universal BIOS for the primary IDE controller.
+# Remove this entry to use the system BIOS alone.
+[[rom]]
+path = 'roms/ide_at.bin'
+address = 0xC8000
 
 # For native AT ROM sockets, a chip supplies every other physical byte.
 # Either socket may be populated independently.
 # [[rom]]
-# address = 0x0C8000
+# address = 0x0D0000
 # even = 'roms/option-low.bin'
 # odd  = 'roms/option-high.bin'
 
@@ -38,6 +39,6 @@ extended_kib = 15232
 # Optional 64-byte RTC/CMOS image. Created on first use.
 # nvram = 'state/at.nvram'
 
-# Paths reserved for the future hard-disk devices.
-# primary_vhd = 'disks/system.vhd'
-# secondary_vhd = 'disks/data.vhd'
+# Fixed VHDs on the primary IDE channel. Either device can be used by itself.
+# device0_vhd = 'hdd/system.vhd'
+# device1_vhd = 'hdd/data.vhd'

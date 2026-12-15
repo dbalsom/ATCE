@@ -116,8 +116,6 @@ address = 0x123456
 [storage]
 floppy0 = 'floppy.img'
 nvram = 'state/at.nvr'
-primary_vhd = 'disk0.vhd'
-secondary_vhd = 'disk1.vhd'
 )");
         const auto config = loadMachineConfig(app / "machine.toml", {});
         Machine machine({}, config);
@@ -143,8 +141,7 @@ secondary_vhd = 'disk1.vhd'
         const auto& stored = machine.configuration();
         check(stored.nvram == app / "state/at.nvr" && fs::file_size(stored.nvram) == 64,
               "create a 64-byte CMOS image relative to the config");
-        check(!fs::exists(stored.primary_vhd) && !fs::exists(stored.secondary_vhd),
-              "reserved hard-disk paths have no side effects");
+        check(stored.device_vhd[0].empty() && stored.device_vhd[1].empty(), "IDE devices default to empty");
 
         bus.startAccess(0x047e, BusStatus::IoWrite);
         bus.write(0xff); // NMI mask and unused address bit set, select CMOS byte 3Fh.

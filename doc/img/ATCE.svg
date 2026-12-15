@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 1412 300" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:affinity="https://www.affinity.studio/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linejoin:round;stroke-miterlimit:2;">
+    <g id="Stripes">
+        <path id="stripe-1" d="M160,0L262,0L102,300L0,300L160,0Z" style="fill:rgb(255,143,6);fill-rule:nonzero;"/>
+        <path id="stripe-2" d="M282,0L384,0L224,300L122,300L282,0Z" style="fill:rgb(232,35,38);fill-rule:nonzero;"/>
+        <path id="stripe-3" d="M404,0L506,0L346,300L244,300L404,0Z" style="fill:rgb(120,10,46);fill-rule:nonzero;"/>
+    </g>
+    <g id="AT">
+        <path id="A" d="M380,300L584,0L684,0L684,300L604,300L604,238L506,238L464,300L380,300ZM546,176L604,176L604,90L546,176Z" style="fill:rgb(224,44,33);"/>
+        <path id="T" d="M720,0L938,0L913,75L859,75L784,300L698,300L773,75L695,75L720,0Z" style="fill:rgb(224,44,33);fill-rule:nonzero;"/>
+    </g>
+    <g id="CE">
+        <path id="C" d="M1176,0L1032,0C966,0 933,46 909,118L876,217C859,268 885,300 936,300L1076,300L1102,222L992,222C968,222 962,210 970,186L994,114C1003,87 1016,75 1046,75L1151,75L1176,0Z" style="fill:rgb(36,83,171);fill-rule:nonzero;"/>
+        <path id="E" d="M1196,0L1412,0L1387,75L1257,75L1245,111L1365,111L1343,177L1223,177L1208,222L1338,222L1312,300L1096,300L1196,0Z" style="fill:rgb(36,83,171);fill-rule:nonzero;"/>
+    </g>
+</svg>

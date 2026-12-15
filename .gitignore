@@ -110,7 +110,9 @@
 /cmake-build-debug/CPackSourceConfig.cmake
 
 /roms/*
+/packaging/xub/xub-r631-source.zip
 !/roms/README.md
+!/roms/ide_at.bin
 /roms/*.png
 /notes/glabios_checkpoints.txt
 

@@ -110,11 +110,11 @@ MachineConfig readConfig(const fs::path& file) {
         }
     }
     if (const auto* node = root.get("storage")) {
-        const auto& table = asTable(*node, "storage", {"floppy0", "nvram", "primary_vhd", "secondary_vhd"});
+        const auto& table = asTable(*node, "storage", {"floppy0", "nvram", "device0_vhd", "device1_vhd"});
         config.floppy0 = readPath(table, "floppy0", directory);
         config.nvram = readPath(table, "nvram", directory);
-        config.primary_vhd = readPath(table, "primary_vhd", directory);
-        config.secondary_vhd = readPath(table, "secondary_vhd", directory);
+        config.device_vhd[0] = readPath(table, "device0_vhd", directory);
+        config.device_vhd[1] = readPath(table, "device1_vhd", directory);
     }
     return config;
 }

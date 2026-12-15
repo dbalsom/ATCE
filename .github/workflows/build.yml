@@ -32,6 +32,8 @@ jobs:
                     build/Release/*.exe
                     build/Release/atce.example.toml
                     build/Release/atce.default.toml
+                    build/Release/roms/ide_at.bin
+                    build/Release/packaging/xub/
                     build/Release/*.dll
                     build/Release/*.ttf
                     build/Release/*.ogg
@@ -44,6 +46,12 @@ jobs:
           - uses: actions/checkout@v6
             with:
                 submodules: recursive
+          - name: Upload XUB source
+            uses: actions/upload-artifact@v7
+            with:
+                name: xub-source
+                path: firmware/xub/
+                if-no-files-found: error
           - name: Install Dependencies
             run: |
               sudo apt-get update
@@ -60,6 +68,8 @@ jobs:
                     build/Release/atce
                     build/Release/atce.example.toml
                     build/Release/atce.default.toml
+                    build/Release/roms/ide_at.bin
+                    build/Release/packaging/xub/
                     build/Release/*.so
                     build/Release/*.ttf
                     build/Release/*.ogg

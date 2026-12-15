@@ -3,6 +3,7 @@
 #pragma once
 #include "Memory.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -29,8 +30,7 @@ struct MachineConfig {
     std::vector<RomConfig> roms;
     std::filesystem::path floppy0;
     std::filesystem::path nvram;
-    std::filesystem::path primary_vhd;
-    std::filesystem::path secondary_vhd;
+    std::array<std::filesystem::path, 2> device_vhd;
     uint32_t conventional_kib = Memory::kMaxConventionalKiB;
     uint32_t extended_kib = Memory::kMaxExtendedKiB;
 };
