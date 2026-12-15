@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-2027 Daniel Balsom
+#pragma once
+#include "Memory.h"
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+inline std::filesystem::path pathFromUtf8(std::string_view value) {
+    return std::filesystem::path(std::u8string(value.begin(), value.end()));
+}
+
+struct RomConfig {
+    std::filesystem::path path;
+    uint32_t address;
+    std::filesystem::path even;
+    std::filesystem::path odd;
+};
+
+struct MachineConfig {
+    std::filesystem::path bios;
+    std::filesystem::path bios_even;
+    std::filesystem::path bios_odd;
+    std::optional<uint32_t> bios_address;
+    std::vector<RomConfig> roms;
+    std::filesystem::path floppy0;
+    std::filesystem::path nvram;
+    std::array<std::filesystem::path, 2> device_vhd;
+    uint32_t conventional_kib = Memory::kMaxConventionalKiB;
+    uint32_t extended_kib = Memory::kMaxExtendedKiB;
+};
+
+// An explicit file is required to exist. Otherwise try atce.toml in the
+// working and application directories, then try atce.default.toml in the same order.
+MachineConfig loadMachineConfig(const std::filesystem::path& file, const std::filesystem::path& app_directory);

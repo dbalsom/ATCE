@@ -1,0 +1,44 @@
+# Copy to atce.toml or select this file with --config. Relative paths start
+# in this file's directory. Uncomment the settings you want to use.
+
+[bios]
+# Supply your own AT system BIOS. For a linear image:
+path = 'roms/system.bin'
+# address = 0x0F0000
+# The default address is 1 MiB minus the image length. The same bytes always
+# appear at the top of the 24-bit address space for the 286 reset fetch.
+
+# For a split BIOS, use both of these in place of path. Each file supplies
+# one byte of every 16-bit word. These filenames are the Award 5170 pair.
+# even = 'roms/BIOS_5170_20OCT87_U27_AWARD_3.03GS_27256.BIN'
+# odd  = 'roms/BIOS_5170_20OCT87_U47_AWARD_3.03GS_27256.BIN'
+
+# Use the XTIDE Universal BIOS for the primary IDE controller.
+# Remove this entry to use the system BIOS alone.
+[[rom]]
+path = 'roms/ide_at.bin'
+address = 0xC8000
+
+# For native AT ROM sockets, a chip supplies every other physical byte.
+# Either socket may be populated independently.
+# [[rom]]
+# address = 0x0D0000
+# even = 'roms/option-low.bin'
+# odd  = 'roms/option-high.bin'
+
+[memory]
+# Conventional RAM in KiB, starting at address 0. The default and maximum is 640 (ends at 0x9FFFF).
+conventional_kib = 640
+# Extended RAM starts at 1 MiB. Set to 0 to disable it or 1024 for 1 MiB of extended RAM.
+extended_kib = 15232
+
+[storage]
+# Optional raw floppy image in drive A, mounted write-protected.
+# floppy0 = 'disks/boot.img'
+
+# Optional 64-byte RTC/CMOS image. Created on first use.
+# nvram = 'state/at.nvram'
+
+# Fixed VHDs on the primary IDE channel. Either device can be used by itself.
+# device0_vhd = 'hdd/system.vhd'
+# device1_vhd = 'hdd/data.vhd'

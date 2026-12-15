@@ -1,0 +1,110 @@
+name: Build ATCE
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+    build-win:
+        name: Build for Windows
+        runs-on: windows-latest
+        strategy:
+          fail-fast: false
+          matrix:
+              arch: [x64, ARM64]
+              target: [Windows]
+
+        steps:
+          - uses: actions/checkout@v6
+            with:
+                submodules: recursive
+          - name: Configure
+            run: cmake -DCMAKE_SYSTEM_NAME=${{ matrix.target }} -DCMAKE_SYSTEM_VERSION="10.0" -A${{ matrix.arch }} -S . -B build
+          - name: Build
+            run: cmake --build build --target atce --config Release
+          - name: Upload Build
+            uses: actions/upload-artifact@v7
+            if: ${{ matrix.target != 'WindowsStore' }}
+            with: 
+                name: atce-${{ matrix.target }}-${{ matrix.arch }}
+                path: |
+                    build/Release/*.exe
+                    build/Release/atce.example.toml
+                    build/Release/atce.default.toml
+                    build/Release/roms/ide_at.bin
+                    build/Release/packaging/xub/
+                    build/Release/*.dll
+                    build/Release/*.ttf
+                    build/Release/*.ogg
+                    build/Release/*.svg
+                    
+    build-linux:
+        name: Build for Linux
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v6
+            with:
+                submodules: recursive
+          - name: Upload XUB source
+            uses: actions/upload-artifact@v7
+            with:
+                name: xub-source
+                path: firmware/xub/
+                if-no-files-found: error
+          - name: Install Dependencies
+            run: |
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends build-essential git cmake ninja-build gnome-desktop-testing libasound2-dev libpulse-dev libaudio-dev libjack-dev libsndio-dev libx11-dev libxext-dev libxtst-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev fcitx-libs-dev libpipewire-0.3-dev libwayland-dev libdecor-0-dev liburing-dev
+          - name: Configure
+            run: cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -S . -B build
+          - name: Build
+            run: cmake --build build --target atce --config Release
+          - name: Upload Build
+            uses: actions/upload-artifact@v7
+            with: 
+                name: atce-Linux
+                path: |
+                    build/Release/atce
+                    build/Release/atce.example.toml
+                    build/Release/atce.default.toml
+                    build/Release/roms/ide_at.bin
+                    build/Release/packaging/xub/
+                    build/Release/*.so
+                    build/Release/*.ttf
+                    build/Release/*.ogg
+                    build/Release/*.svg
+
+    build-mac:
+        name: Build for macOS
+        runs-on: macos-latest
+
+        steps:
+          - uses: actions/checkout@v6
+            with:
+                submodules: recursive
+          - name: Configure
+            run: >-
+                cmake -G Xcode -S . -B build
+                -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+                -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+                -DSDL_STATIC=ON -DSDL_SHARED=OFF
+          - name: Build
+            run: cmake --build build --target install --config Release
+
+          - name: Check macOS app bundle
+            run: |
+                plutil -lint build/release/atce.app/Contents/Info.plist
+                # Execute INT 19h at the reset vector to exercise the headless startup path.
+                python3 -c "from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(bytes([0xcd, 0x19]) + bytes(14))" "$RUNNER_TEMP/reset.bin"
+                build/release/atce.app/Contents/MacOS/atce --config atce.example.toml --bios "$RUNNER_TEMP/reset.bin" --benchmark
+
+          - name: Create DMG
+            run: | 
+                cd build
+                hdiutil create -size 2g -srcfolder release -volname atce_macos atce_macos.dmg
+          - name: Upload Build
+            uses: actions/upload-artifact@v7
+            with: 
+                name: atce-macos
+                path: build/*.dmg

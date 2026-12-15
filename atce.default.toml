@@ -1,0 +1,19 @@
+# IBM 5170 Award BIOS, two 32 KiB chips on the 16-bit system bus.
+[bios]
+# The 64 KiB pair maps at 0x0F0000 and 0xFF0000.
+even = 'roms/BIOS_5170_20OCT87_U27_AWARD_3.03GS_27256.BIN'
+odd  = 'roms/BIOS_5170_20OCT87_U47_AWARD_3.03GS_27256.BIN'
+
+[memory]
+conventional_kib = 640
+extended_kib = 0
+
+[storage]
+nvram = 'state/at.nvram'
+# device0_vhd = 'hdd/system.vhd'
+# device1_vhd = 'hdd/data.vhd'
+
+# XTIDE Universal BIOS for the primary IDE controller.
+[[rom]]
+path = 'roms/ide_at.bin'
+address = 0xC8000
