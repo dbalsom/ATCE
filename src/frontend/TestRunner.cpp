@@ -8,7 +8,7 @@
 #include "mooreader.h"
 
 namespace {
-using Cpu = marty::mc286::GeneratedCpu;
+using Cpu = marty::mc286::CalibratedCpu;
 using Case = Moo::Reader::Test;
 constexpr std::array<unsigned, 14> registers{0, 3, 1, 2, 9, 10, 11, 8, 4, 5, 6, 7, 13, 14};
 

@@ -12,7 +12,8 @@ int main() {
         traced.load(0xFFFFF0, {0xB8, 0x34, 0x12, 0xA3, 1, 2, 0xA1, 1, 2, 0xF4});
         fast.memory = traced.memory;
 
-        marty::mc286::GeneratedCpu captured(true), uncaptured(false);
+        marty::mc286::GeneratedCpu captured(true);
+        marty::mc286::CalibratedCpu uncaptured(false);
         unsigned addressPhases = 0, waitPhases = 0;
 
         for (unsigned n = 0; n < 250; ++n) {

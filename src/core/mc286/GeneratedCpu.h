@@ -63,6 +63,15 @@ struct HasHaltCallbacks<
     std::void_t<
         decltype(std::declval<Host&>().startHalt(uint32_t{})),
         decltype(std::declval<Host&>().completeHalt())>> : std::true_type {};
+// ATCE always uses the calibrated timings. Keep a separate runtime policy
+// for timing experiments without loading each tuning knob on every PCLK.
+struct CalibratedTiming {
+    inline static constexpr ClockedSchedule sched_{};
+};
+struct RuntimeTiming {
+    ClockedSchedule sched_;
+    RuntimeTiming(ClockedSchedule timing = {}) : sched_(timing) {}
+};
 } // namespace detail
 
 // Host bus interface expected by GeneratedCpu:
@@ -75,7 +84,8 @@ struct HasHaltCallbacks<
 //   startHalt(address), completeHalt()
 // Addresses are 24-bit; the motherboard owns A20 gating and device mapping.
 // Each clock() / clockFast() call advances one calibrated 80286 PCLK.
-class GeneratedCpu {
+template<class Timing> class ClockedCpu : private Timing {
+    using Timing::sched_;
 public:
     enum class RunResult { Ok, Halt, BreakpointHit };
     enum class BusPhase { Idle, Address, Wait, Complete };
@@ -89,14 +99,14 @@ public:
         bool halt = false;
     };
 
-    explicit GeneratedCpu(bool collectCoverage = false, ClockedSchedule schedule = {})
-        : sched_(schedule), unit_(memory_, executionModel(collectCoverage)) {
+    explicit ClockedCpu(bool collectCoverage = false, Timing timing = {})
+        : Timing(timing), unit_(memory_, executionModel(collectCoverage)) {
         reset();
     }
-    GeneratedCpu(const GeneratedCpu&) = delete;
-    GeneratedCpu& operator=(const GeneratedCpu&) = delete;
-    GeneratedCpu(GeneratedCpu&&) = delete;
-    GeneratedCpu& operator=(GeneratedCpu&&) = delete;
+    ClockedCpu(const ClockedCpu&) = delete;
+    ClockedCpu& operator=(const ClockedCpu&) = delete;
+    ClockedCpu(ClockedCpu&&) = delete;
+    ClockedCpu& operator=(ClockedCpu&&) = delete;
 
     static State resetState() {
         State s;
@@ -1208,7 +1218,6 @@ private:
         if (preparation_) { preparation_->startedAt = cycles_; }
     }
 
-    ClockedSchedule sched_;
     Memory memory_;
     ExecutionUnit unit_;
     std::optional<Fetch> fetch_;
@@ -1245,5 +1254,8 @@ private:
     bool eventIssueWait_ = false, redirectedOwnerPending_ = false;
     std::optional<std::pair<uint16_t, uint16_t>> breakpoint_;
 };
+
+using GeneratedCpu = ClockedCpu<detail::RuntimeTiming>;
+using CalibratedCpu = ClockedCpu<detail::CalibratedTiming>;
 
 } // namespace marty::mc286
