@@ -159,11 +159,14 @@ MC286_FORCE_INLINE void ExecutionUnit::writeDestination(unsigned selector, Sampl
     }
 
     if (selector==0x3C){
-        const unsigned index=readSource(0x2D).require(0xFFFF);
-
-        // Indexed writes cover the GPR bank (and segment/LDTR registers during task switch).
-        if (index>=8 && !(sequencerFlags.taskSwitchActive && index<=0x0C)) { unsupported("indexed destination outside supported register bank"); }
-
+        const unsigned index = readSource(0x2D).require(0xFFFF);
+        if (sequencerFlags.loadAll) {
+            loadAllRegister(index, value);
+            return;
+        }
+        if (index >= 8 && !(sequencerFlags.taskSwitchActive && index <= 0x0C)) {
+            unsupported("indexed destination outside supported register bank");
+        }
         current.regs[index]=value.require(0xFFFF);current.regKnownMasks[index]=0xFFFF;
         return;
     }

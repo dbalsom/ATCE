@@ -134,6 +134,7 @@ private:
         bool privilegeFaultQualified : 1;
         bool protectionQueryFailed : 1;
         bool taskSwitchActive : 1;
+        bool loadAll : 1;
         bool prefixReadQualified : 1;
         bool haltRequested : 1;
         bool shutdownRequested : 1;
@@ -219,6 +220,8 @@ private:
     Sample readSource(unsigned selector) const;
     Sample readRSource(unsigned selector) const;
     void writeDestination(unsigned selector, Sample value, FlagsWrite flagsWrite = FlagsWrite::None);
+    void loadAllRegister(unsigned index, Sample value);
+    void loadAllCacheWord(Sample value);
     enum class Logic { And, Or, Xor };
     struct AluControls {
         bool arithmetic = false, complementM = false, complementR = false;
@@ -284,5 +287,5 @@ private:
 
 } // namespace marty::mc286
 
-#include "ExecutionPorts.inl"
+#include "Datapath.inl"
 

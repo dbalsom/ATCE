@@ -9199,7 +9199,13 @@ case 0x417: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     break;
 }
 case 0x418: { // MD MS RS CT AJ BC: 34 1F 22 0A 3C 0C
-    unsupported("unimplemented microinstruction combination at 418");
+    {
+        if ((!current.addressOffset || !current.addressSegment)) { unsupported("address step before known offset/segment"); }
+        const Sample stride=readRSource(0x22u);
+        current.addressOffset=uint16_t(*current.addressOffset + stride.require(0xFFFF));
+        current.addressStride=stride.require(0xFFFF);
+    }
+    break;
 }
 case 0x419: { // MD MS RS CT AJ BC: 2F 3C 1F 00 3C 1E
     const auto pins = busAddress(true);
@@ -9317,7 +9323,11 @@ case 0x42A: { // MD MS RS CT AJ BC: 1F 1F 33 00 3A 00
     break;
 }
 case 0x42B: { // MD MS RS CT AJ BC: 1F 1F 37 0F 3C 0D
-    unsupported("unimplemented microinstruction combination at 42B");
+    {
+        sequencerFlags.loadAll = true;
+        executionWidthOverride = 16;
+    }
+    break;
 }
 case 0x42C: { // MD MS RS CT AJ BC: 34 1F 38 0E 3C 0C
     {
@@ -9333,7 +9343,13 @@ case 0x42D: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     break;
 }
 case 0x42E: { // MD MS RS CT AJ BC: 34 1F 22 0A 3C 0C
-    unsupported("unimplemented microinstruction combination at 42E");
+    {
+        if ((!current.addressOffset || !current.addressSegment)) { unsupported("address step before known offset/segment"); }
+        const Sample stride=readRSource(0x22u);
+        current.addressOffset=uint16_t(*current.addressOffset + stride.require(0xFFFF));
+        current.addressStride=stride.require(0xFFFF);
+    }
+    break;
 }
 case 0x42F: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 15
     const auto pins = busAddress(false);
@@ -9428,10 +9444,19 @@ case 0x437: { // MD MS RS CT AJ BC: 11 35 1F 00 3C 00
     break;
 }
 case 0x438: { // MD MS RS CT AJ BC: 1F 30 33 0D 3C 08
-    unsupported("unimplemented microinstruction combination at 438");
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
+    const auto reply = operandFromBusQueue();
+    loadAllCacheWord(reply);
+    acceptOperand(reply);
+    break;
 }
 case 0x439: { // MD MS RS CT AJ BC: 34 11 22 06 3C 0C
-    unsupported("unimplemented microinstruction combination at 439");
+    {
+        Sample m=readSource(0x11u);
+        current.addressOffset=uint16_t(m.require(0xFFFF) + readRSource(0x22u).require(0xFFFF));
+        current.addressSegment=0x34;
+    }
+    break;
 }
 case 0x43A: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3B 15
     const auto pins = busAddress(false);
@@ -9467,7 +9492,11 @@ case 0x43C: { // MD MS RS CT AJ BC: 11 35 3C 00 45 00
     break;
 }
 case 0x43D: { // MD MS RS CT AJ BC: 1F 30 33 0D 3C 08
-    unsupported("unimplemented microinstruction combination at 43D");
+    if (!memory.responseReady()) { return MicrostepResult::Waiting; }
+    const auto reply = operandFromBusQueue();
+    loadAllCacheWord(reply);
+    acceptOperand(reply);
+    break;
 }
 case 0x43E: { // MD MS RS CT AJ BC: 1F 1F 29 04 3C 0D
     {
@@ -9485,7 +9514,7 @@ case 0x43F: { // MD MS RS CT AJ BC: 19 35 27 00 69 00
     const auto mBus = readSource(0x35u);
     writeDestination(0x19u, mBus);
     {
-        if (!(readSource(0x17).require(1)&1)) { unsupported("descriptor protection test in real mode unresolved"); }
+        if ((!(0x27u==0x27 && 0x35u==0x35 && sequencerFlags.loadAll) && !(readSource(0x17).require(1)&1))) { unsupported("descriptor protection test in real mode unresolved"); }
         {
             if (protectionPla(protectionInputs(0x27u,0))!=0x9000) { unsupported("unexpected return privilege PLA output"); }
             current.privilegeLevel=uint8_t((mBus.require(0x6000)>>13)&3);
@@ -9510,17 +9539,28 @@ case 0x441: { // MD MS RS CT AJ BC: 1F 1F 2D 04 3C 0D
     break;
 }
 case 0x442: { // MD MS RS CT AJ BC: 19 35 2C 00 69 00
-    unsupported("unimplemented microinstruction combination at 442");
+    writeDestination(0x19u, readSource(0x35u));
+    break;
 }
 case 0x443: { // MD MS RS CT AJ BC: 1F 1F 1F 00 3C 02
     if (!pendingFault && !memory.barrierReady()) { return MicrostepResult::Waiting; }
     break;
 }
 case 0x444: { // MD MS RS CT AJ BC: 1F 1F 21 04 26 0D
-    unsupported("unimplemented microinstruction combination at 444");
+    {
+        const auto& cache=current.segmentCaches[0];
+        uint16_t value=0;
+        {
+            if ((!cache.baseKnown(0xFF0000) || !cache.access)) { unsupported("fixed cache upper word unknown"); }
+            value=uint16_t((*cache.base>>16)|(uint16_t(*cache.access)<<8));
+        }
+        current.regs[0x35]=value; current.regKnownMasks[0x35]=0xFFFF;
+    }
+    break;
 }
 case 0x445: { // MD MS RS CT AJ BC: 19 35 2D 00 69 00
-    unsupported("unimplemented microinstruction combination at 445");
+    writeDestination(0x19u, readSource(0x35u));
+    break;
 }
 case 0x446: { // MD MS RS CT AJ BC: 1F 1F 26 04 3C 0D
     {
@@ -13434,7 +13474,7 @@ case 0x5DA: { // MD MS RS CT AJ BC: 19 35 27 00 69 00
     const auto mBus = readSource(0x35u);
     writeDestination(0x19u, mBus);
     {
-        if (!(readSource(0x17).require(1)&1)) { unsupported("descriptor protection test in real mode unresolved"); }
+        if ((!(0x27u==0x27 && 0x35u==0x35 && sequencerFlags.loadAll) && !(readSource(0x17).require(1)&1))) { unsupported("descriptor protection test in real mode unresolved"); }
         {
             if (protectionPla(protectionInputs(0x27u,0))!=0x9000) { unsupported("unexpected return privilege PLA output"); }
             current.privilegeLevel=uint8_t((mBus.require(0x6000)>>13)&3);

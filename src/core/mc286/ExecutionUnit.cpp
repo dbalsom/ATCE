@@ -1237,10 +1237,61 @@ Result ExecutionUnit::run() {
 } // namespace marty::mc286
 
 namespace marty::mc286 {
+
+// Handles microcode writes to INDEXED_REG (0x3C) while LOADALL is active.
+void ExecutionUnit::loadAllRegister(unsigned index, Sample value) {
+    // LOADALL streams 27 words from physical 0800h through the register file
+    // in descending order. The last word (AX) has its own direct transfer.
+
+    if (index > 0x1A) { unsupported("LOADALL register index out of range"); }
+    if (index == 0x17 || index == 0x0E) {
+        // MSW preserves an already-set PE bit (cannot leave protected mode with LOADALL)
+        // FLAGS follows the newly loaded mode, at CPL 0.
+        writeDestination(index, value, FlagsWrite::RestoreBeforeRni);
+        return;
+    }
+    current.regs[index] = value.require(0xFFFF);
+    current.regKnownMasks[index] = 0xFFFF;
+    if (index == 0x0D) { ipWritten = true; }
+}
+
+// Handles microcode writes to the descriptor caches while LOADALL is active.
+void ExecutionUnit::loadAllCacheWord(Sample value) {
+    // COUNT descends from 23 to 0. Each cache has a low base word, a
+    // packed base-high/access word and a limit, independent of its selector.
+    const unsigned count = readSource(0x2D).require(0xFFFF);
+    if (!sequencerFlags.loadAll || count >= 24) { unsupported("invalid LOADALL cache index"); }
+    const unsigned slot = 23 - count;
+    SegmentCache* banks[] = {
+        &current.segmentCaches[0], &current.segmentCaches[1],
+        &current.segmentCaches[2], &current.segmentCaches[3],
+        &current.globalTable, &current.localTable, &current.interruptTable, &current.taskState
+    };
+    auto& cache = *banks[slot / 3];
+    const auto word = value.require(0xFFFF);
+    switch (slot % 3) {
+        case 0:
+            cache.base = word;
+            cache.baseKnownMask = 0xFFFF;
+            break;
+        case 1:
+            cache.base = uint32_t(*cache.base) | (uint32_t(word & 0xFF) << 16);
+            cache.baseKnownMask = 0xFFFFFF;
+            cache.access = uint8_t(word >> 8);
+            break;
+        case 2:
+            cache.limit = word;
+            break;
+    }
+}
+
 ExecutionUnit::AddressResult ExecutionUnit::busAddress(bool write) const {
         if (!current.addressOffset || !current.addressSegment)
             { unsupported("bus request before known address and segment"); }
 
+        if (*current.addressSegment == 0x34 && sequencerFlags.loadAll && !write) {
+            return {*current.addressOffset, std::nullopt};
+        }
         if (*current.addressSegment==0x3F) {
             if (!sequencerFlags.tssAccess || !current.taskState.baseKnown() || !current.taskState.limit) {
                 unsupported("TSS request requires prepared access and known TR cache");
