@@ -463,8 +463,8 @@ static void floppyMediaDetection() {
             writePort(bus, 0x3f5, byte);
         }
     };
-    const auto readId = [&] {
-        command({0x4a, 0});
+    const auto readId = [&](uint8_t drive = 0) {
+        command({0x4a, drive});
         require(bus.fdc()->pollIrq(), "READ ID signals IRQ6 when its result is ready");
         std::array<uint8_t, 7> result{};
         for (auto& byte : result) {
@@ -507,13 +507,45 @@ static void floppyMediaDetection() {
     command({0x08});
     require(readPort(bus, 0x3f5) == 0x20 && readPort(bus, 0x3f5) == 0,
             "recalibration reports seek end at cylinder zero");
+    const std::vector<uint8_t> image720(720 * 1024);
+    require(!bus.fdc()->loadDisk(0, image720) && bus.fdc()->hasDisk(0),
+            "5.25-inch drive rejects 3.5-inch media without ejecting");
+    require(bus.fdc()->loadDisk(1, image720, true), "mount 720 KB disk in B");
+    require(!(readPort(bus, 0x3f7) & 0x80), "loading B does not change A");
+    writePort(bus, 0x3f2, 0x3d);
+    require(readPort(bus, 0x3f7) & 0x80, "drive B has its own change line");
+    writePort(bus, 0x3f7, 2);
+    require(readId(1)[0] == 1, "250 kbit/s reads double-density 3.5-inch media in B");
+    command({0x0f, 1, 5});
+    bus.fdc()->tick();
+    command({0x08});
+    require(readPort(bus, 0x3f5) == 0x21 && readPort(bus, 0x3f5) == 5 && readId(1)[3] == 5,
+            "B advances by one track per step");
+    require(!(readPort(bus, 0x3f7) & 0x80), "B clears its own change line");
+    writePort(bus, 0x3f7, 3);
+    require(readId(1)[1] == 1, "reserved AT rate cannot read a sector ID");
+    writePort(bus, 0x3f2, 0x3c);
+    writePort(bus, 0x3f7, 1);
+    require(readId()[3] == 0, "switching drives preserves the head position of A");
     bus.fdc()->ejectDisk(0);
     require(readPort(bus, 0x3f7) & 0x80, "ejecting a disk asserts disk change");
-    require(bus.fdc()->loadDisk(0, std::vector<uint8_t>(720 * 1024)), "mount 720 KB disk");
-    writePort(bus, 0x3f7, 2);
-    require(readId()[0] == 0, "250 kbit/s reads double-density 3.5-inch media");
-    writePort(bus, 0x3f7, 3);
-    require(readId()[1] == 1, "reserved AT rate cannot read a sector ID");
+    require(bus.fdc()->isWriteProtected(1), "ejecting A preserves B");
+
+    FDC dd({FloppyDriveType::K360, FloppyDriveType::K720});
+    require(dd.loadDisk(0, std::vector<uint8_t>(360 * 1024)) && dd.loadDisk(1, image720), "DD drives accept DD disks");
+    require(!dd.loadDisk(0, std::vector<uint8_t>(1200 * 1024)) &&
+            !dd.loadDisk(1, std::vector<uint8_t>(1440 * 1024)), "DD drives reject HD disks");
+    dd.writeIO(PORT_DOR, 0x1c);
+    dd.writeIO(PORT_CCR, 2);
+    for (uint8_t data : {0x0f, 0, 3}) { dd.writeIO(PORT_DATA, data); }
+    dd.tick();
+    dd.writeIO(PORT_DATA, 0x08);
+    dd.readIO(PORT_DATA);
+    dd.readIO(PORT_DATA);
+    dd.writeIO(PORT_DATA, 0x4a);
+    dd.writeIO(PORT_DATA, 0);
+    require(dd.readIO(PORT_DATA) == 0 && dd.readIO(PORT_DATA) == 0 &&
+            dd.readIO(PORT_DATA) == 0 && dd.readIO(PORT_DATA) == 3, "360 KB drive single-steps at 250 kbit/s");
 }
 
 static void floppyDmaCascade() {
@@ -538,6 +570,8 @@ static void floppyDmaCascade() {
     ticks(bus, 40);
     require((readPort(bus, 0xd0) & 0x10) && bus.dmac()->getAddress(2) == 0xff00,
             "primary HRQ reaches masked channel 4 without consuming floppy data");
+    require(bus.fdc()->loadDisk(1, std::vector<uint8_t>(1440 * 1024), true), "mount B while A awaits DMA");
+    writePort(bus, 0x3f2, 0x3d); // Select B but leave both motors running.
     writePort(bus, 0xd6, 0xc0);
     writePort(bus, 0xd4, 0);
     writePort(bus, 0xd2, 5);
@@ -548,7 +582,7 @@ static void floppyDmaCascade() {
     ticks(bus, 9000);
     require(bus.secondaryDmac()->getAddress(1) == 1, "word channel proceeds after the primary releases HRQ");
     require(bus.peek(0x12ff00) == 0x36 && bus.peek(0x1200ff) == 0xa5 && bus.peek(0x2ff00) == 0,
-            "floppy DMA uses 24-bit addressing and wraps inside its 64 KiB page");
+            "DMA remains on A and wraps within its 24-bit address page when B is selected");
     require((readPort(bus, 0x08) & 4) && (bus.getIRQLines() & 0x40), "floppy receives terminal count and raises IRQ6");
     require(bus.secondaryDmac()->getAddress(0) == 0 && !(readPort(bus, 0xd0) & 0x11),
             "cascade acknowledges the primary without advancing channel 4 or setting its terminal count");

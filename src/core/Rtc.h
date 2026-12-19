@@ -2,6 +2,8 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
+#include "FloppyConfig.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -23,6 +25,7 @@ public:
     RTC& operator=(const RTC&) = delete;
 
     void attachBackingFile(const std::filesystem::path& path);
+    void configureFloppyDrives(FloppyDriveTypes types);
     void reset();
 
     // The low six address bits select the RTC or CMOS byte for the next read or write.

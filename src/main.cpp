@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -75,7 +76,7 @@ struct Config
     std::string config_file;
     std::string cpu_core{"mc286"};
     std::string cpu_model{"286"};
-    std::string floppy0{};
+    std::array<std::string, 2> floppy;
     std::string bios{};
     std::string test_path{};
     size_t test_max{0};
@@ -412,7 +413,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     auto* config_option = cli_app.add_option("--config", cfg.config_file, "Read machine settings from a TOML file");
     auto* bios_option = cli_app.add_option("--bios", cfg.bios, "Load a BIOS ROM image (16 to 65536 bytes)");
     auto* floppy0_option =
-        cli_app.add_option("--floppy0", cfg.floppy0, "Mount a raw floppy image in drive A: (write-protected)");
+        cli_app.add_option("--floppy0", cfg.floppy[0], "Mount a raw floppy image in drive A: (write-protected)");
+    auto* floppy1_option =
+        cli_app.add_option("--floppy1", cfg.floppy[1], "Mount a raw floppy image in drive B: (write-protected)");
     auto* benchmark_option =
         cli_app.add_flag("--benchmark", cfg.benchmark,
                          "Run headless and unthrottled until BIOS bootstrap (INT 19h), then print performance stats");
@@ -421,6 +424,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     auto* run_test = cli_app.add_subcommand("run-tests", "Run SingleStepTests");
     run_test->excludes(benchmark_option);
     run_test->excludes(floppy0_option);
+    run_test->excludes(floppy1_option);
     run_test->excludes(bios_option);
     run_test->excludes(config_option);
     run_test->excludes(off_rails_option);
@@ -510,7 +514,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
             settings.bios_even.clear();
             settings.bios_odd.clear();
         }
-        if (!cfg.floppy0.empty()) { settings.floppy0 = std::filesystem::absolute(pathFromUtf8(cfg.floppy0)); }
+        for (size_t i = 0; i < cfg.floppy.size(); ++i) {
+            if (!cfg.floppy[i].empty()) {
+                settings.floppy[i] = std::filesystem::absolute(pathFromUtf8(cfg.floppy[i]));
+            }
+        }
         if (settings.bios.empty() && settings.bios_even.empty()) {
             throw std::runtime_error("An external AT BIOS is required. Use --bios FILE or configure bios.even and bios.odd.");
         }
@@ -579,7 +587,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ctx->mixer = mixer;
     ctx->pc_speaker_stream = stream;
     ctx->machine = std::move(startup_machine);
-    const auto filename = machine->configuration().floppy0.filename().u8string();
+    const auto filename = machine->configuration().floppy[0].filename().u8string();
     ctx->floppy0_filename.assign(filename.begin(), filename.end());
 
     // Initialize Blip_Buffer

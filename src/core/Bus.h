@@ -55,8 +55,9 @@ public:
 
     explicit Bus(const uint32_t conventional_kib = Memory::kMaxConventionalKiB,
                  const uint32_t extended_kib = Memory::kMaxExtendedKiB,
-                 VideoConfig video = {})
-        : memory_(conventional_kib, extended_kib), vga_(video), ide_(14318180 / 3) {
+                 VideoConfig video = {}, FloppyDriveTypes floppy_types = kDefaultFloppyDrives)
+        : memory_(conventional_kib, extended_kib), vga_(video), ide_(14318180 / 3),
+          fdc_(floppy_types) {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
         // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.

@@ -13,6 +13,8 @@ conventional_kib = 640
 extended_kib = 0
 
 [storage]
+floppy0_type = '1.2m'
+floppy1_type = '1.44m'
 nvram = 'state/at.nvram'
 # device0_vhd = 'hdd/system.vhd'
 # device1_vhd = 'hdd/data.vhd'

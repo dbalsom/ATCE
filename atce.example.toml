@@ -41,8 +41,12 @@ conventional_kib = 640
 extended_kib = 15232
 
 [storage]
-# Optional raw floppy image in drive A, mounted write-protected.
+# Drive types for A and B: '360k', '1.2m', '720k', '1.44m' or 'none'.
+floppy0_type = '1.2m'
+floppy1_type = '1.44m'
+# Optional raw floppy images, initially write-protected.
 # floppy0 = 'disks/boot.img'
+# floppy1 = 'disks/data.img'
 
 # Optional 64-byte RTC/CMOS image. Created on first use.
 # nvram = 'state/at.nvram'

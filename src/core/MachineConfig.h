@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
+#include "FloppyConfig.h"
 #include "Memory.h"
 #include "vga/VideoConfig.h"
 
@@ -29,7 +30,8 @@ struct MachineConfig {
     std::filesystem::path bios_odd;
     std::optional<uint32_t> bios_address;
     std::vector<RomConfig> roms;
-    std::filesystem::path floppy0;
+    FloppyDriveTypes floppy_types = kDefaultFloppyDrives;
+    std::array<std::filesystem::path, 2> floppy;
     std::filesystem::path nvram;
     std::array<std::filesystem::path, 2> device_vhd;
     uint32_t conventional_kib = Memory::kMaxConventionalKiB;

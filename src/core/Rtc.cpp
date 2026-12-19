@@ -90,6 +90,21 @@ void RTC::attachBackingFile(const fs::path& path) {
     }
 }
 
+void RTC::configureFloppyDrives(FloppyDriveTypes types) {
+    const auto drives = uint8_t((uint8_t(types[0]) << 4) | uint8_t(types[1]));
+    const unsigned count = (types[0] != FloppyDriveType::None) + (types[1] != FloppyDriveType::None);
+    // Bit 0 indicates installed drives, bits 6-7 encode the count minus one.
+    const auto equipment = uint8_t((bytes_[0x14] & 0x3e) | (count ? 1 | ((count - 1) << 6) : 0));
+    if (bytes_[0x10] == drives && bytes_[0x14] == equipment) { return; }
+    bytes_[0x10] = drives;
+    bytes_[0x14] = equipment;
+    uint16_t sum = 0;
+    for (unsigned i = 0x10; i <= 0x2d; ++i) { sum += bytes_[i]; }
+    bytes_[0x2e] = uint8_t(sum >> 8);
+    bytes_[0x2f] = uint8_t(sum);
+    save();
+}
+
 // Write the full CMOS image to a temporary file before replacing the backing file.
 void RTC::save() {
     if (path_.empty()) {

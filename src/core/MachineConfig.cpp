@@ -148,8 +148,24 @@ MachineConfig readConfig(const fs::path& file) {
     }
 
     if (const auto* node = root.get("storage")) {
-        const auto& table = asTable(*node, "storage", {"floppy0", "nvram", "device0_vhd", "device1_vhd"});
-        config.floppy0 = readPath(table, "floppy0", directory);
+        const auto& table = asTable(*node, "storage", {"floppy0", "floppy1", "floppy0_type", "floppy1_type",
+                                                      "nvram", "device0_vhd", "device1_vhd"});
+        for (size_t i = 0; i < config.floppy.size(); ++i) {
+            const auto key = std::format("floppy{}", i);
+            config.floppy[i] = readPath(table, key, directory);
+            if (const auto* type = table.get(key + "_type")) {
+                const auto name = type->value<std::string_view>();
+                if (name == "360k") { config.floppy_types[i] = FloppyDriveType::K360; }
+                else if (name == "1.2m") { config.floppy_types[i] = FloppyDriveType::M1200; }
+                else if (name == "720k") { config.floppy_types[i] = FloppyDriveType::K720; }
+                else if (name == "1.44m") { config.floppy_types[i] = FloppyDriveType::M1440; }
+                else if (name == "none") { config.floppy_types[i] = FloppyDriveType::None; }
+                else {
+                    throw std::runtime_error(std::format(
+                        "storage.{}_type must be '360k', '1.2m', '720k', '1.44m' or 'none'", key));
+                }
+            }
+        }
         config.nvram = readPath(table, "nvram", directory);
         config.device_vhd[0] = readPath(table, "device0_vhd", directory);
         config.device_vhd[1] = readPath(table, "device1_vhd", directory);

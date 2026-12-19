@@ -13,6 +13,7 @@ class Machine {
 public:
     struct InstructionHistoryEntry { uint16_t cs, ip; std::string disassembly; };
     explicit Machine(CpuSelection = {}, MachineConfig config = {});
+    void mountFloppy(uint8_t drive, const std::filesystem::path& path);
     const MachineConfig& configuration() const { return config_; }
     void run_for(uint64_t master_ticks);
     uint64_t stepInstruction();

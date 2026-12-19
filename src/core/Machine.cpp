@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <format>
 #include <fstream>
-#include <limits>
 
 namespace {
 std::string pathLabel(const std::filesystem::path& path) {
@@ -30,7 +29,8 @@ std::vector<uint8_t> readImage(const std::filesystem::path& path, size_t max_byt
 } // namespace
 
 Machine::Machine(CpuSelection, MachineConfig config)
-    : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib, config_.video) {
+    : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib, config_.video,
+                                      config_.floppy_types) {
     if (!config_.bios.empty()) {
         bus_.loadBios(readImage(config_.bios, 65536), config_.bios_address);
     } else if (!config_.bios_even.empty()) {
@@ -66,10 +66,24 @@ Machine::Machine(CpuSelection, MachineConfig config)
         }
     }
     resetMachine();
-    if (!config_.floppy0.empty()) {
-        bus_.fdc()->loadDisk(0, readImage(config_.floppy0, std::numeric_limits<size_t>::max()), true);
+    for (uint8_t i = 0; i < config_.floppy.size(); ++i) {
+        if (!config_.floppy[i].empty()) { mountFloppy(i, config_.floppy[i]); }
     }
     bus_.rtc().attachBackingFile(config_.nvram);
+    bus_.rtc().configureFloppyDrives(config_.floppy_types);
+}
+
+void Machine::mountFloppy(uint8_t drive, const std::filesystem::path& path) {
+    auto& fdc = *bus_.fdc();
+    const auto type = fdc.driveType(drive);
+    if (type == FloppyDriveType::None) {
+        throw std::runtime_error(std::format("Floppy drive {}: is disabled", char('A' + drive)));
+    }
+    const auto image = readImage(path, 1440 * 1024);
+    if (!fdc.loadDisk(drive, image, true)) {
+        throw std::runtime_error(std::format("{} ({} bytes) is not a supported raw image for drive {}: ({})",
+                                             pathLabel(path), image.size(), char('A' + drive), floppyDriveLabel(type)));
+    }
 }
 
 void Machine::resetCpu() {
