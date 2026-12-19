@@ -57,7 +57,9 @@ int main(int argc, char** argv) {
         Machine machine({}, loadMachineConfig(config_file.path(), {}));
         auto& bus = *machine.getBus();
         diskRequire(!bus.isRom(0xc8000), "mounting a VHD does not install an implicit option ROM");
-        for (unsigned i = 1; i < (14318180 / 3) / 5; ++i) { bus.tick(); }
+        for (unsigned i = 1; i < bus.clock().busHz() / 5; ++i) {
+            bus.tick();
+        }
         diskRequire(bus.ide().readRegister(0x3f6) & 0x80, "ATA is busy for 200 ms after reset");
         bus.tick();
         diskRequire(bus.ide().readRegister(0x3f6) == 0x50, "ATA ready after 200 ms");
@@ -91,7 +93,9 @@ int main(int argc, char** argv) {
         output(bus, 0x3f6, 4);
         diskRequire((input(bus, 0x3f6) & 0x80) != 0, "software reset interrupts the data phase");
         output(bus, 0x3f6, 0);
-        for (unsigned i = 0; i < (14318180 / 3) / 5; ++i) { bus.tick(); }
+        for (unsigned i = 0; i < bus.clock().busHz() / 5; ++i) {
+            bus.tick();
+        }
         selectSector(bus, 0, 0x30);
         diskRequire((input(bus, 0x1f7) & 9) == 1, "write to read-only VHD is rejected before DRQ");
         diskRequire(input(bus, 0x1f1) == 0x04, "read-only write reports ABRT");
@@ -102,8 +106,10 @@ int main(int argc, char** argv) {
         diskRequire(input(bus, 0x1f7) == 0x51 && input(bus, 0x1f1) == 0x10, "out-of-range LBA reports IDNF");
         diskRequire((input(bus, 0x3f7) & 0x80) != 0, "diskette change status remains on port 3F7h");
     }
+
     std::string error;
     auto disk = VhdImage::open(second.path, error);
+
     std::array<uint8_t, 512> data{};
     diskRequire(disk && disk->readSector(2, data) == DiskError::None, "reopen device 1");
     for (unsigned i = 0; i < 256; ++i) {

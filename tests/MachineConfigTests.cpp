@@ -82,6 +82,16 @@ int main() {
         checkTemporaryFilePaths(workspace.root);
         const fs::path app = workspace.root / "app";
         check(loadMachineConfig({}, app).floppy[0].empty(), "defaults without any TOML");
+        check(loadMachineConfig({}, app).at_crystal == AtCrystal::MHz16, "8 MHz AT by default");
+        for (const auto mhz : {12, 16}) {
+            writeFile("clock.toml", "[clock]\nat_crystal_mhz = " + std::to_string(mhz));
+            auto machine = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig("clock.toml", {}));
+            check(machine->cpuHz() == unsigned(mhz) * 500'000, "CPU runs at half the configured AT crystal");
+        }
+        for (const auto* value : {"0", "6", "8", "14", "20", "268", "12.0", "'16'", "true"}) {
+            writeFile("clock.toml", std::string("[clock]\nat_crystal_mhz = ") + value);
+            expectFailure([&]{ loadMachineConfig("clock.toml", {}); }, "clock.at_crystal_mhz");
+        }
         {
             auto machine = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig({}, app));
             auto& bus = *machine->getBus();

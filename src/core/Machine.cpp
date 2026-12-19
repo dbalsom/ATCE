@@ -30,7 +30,7 @@ std::vector<uint8_t> readImage(const std::filesystem::path& path, size_t max_byt
 
 Machine::Machine(CpuSelection, MachineConfig config)
     : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib, config_.video,
-                                      config_.floppy_types) {
+                                      config_.floppy_types, config_.at_crystal) {
     if (!config_.bios.empty()) {
         bus_.loadBios(readImage(config_.bios, 65536), config_.bios_address);
     } else if (!config_.bios_even.empty()) {
@@ -90,7 +90,7 @@ void Machine::resetCpu() {
     cpu_.reset();
     cycles_before_reset_ = instructions_before_reset_ = 0;
     state_ = MachineState::Stopped;
-    suspicious_count_ = master_remainder_ = 0;
+    suspicious_count_ = at_crystal_remainder_ = 0;
     history_.clear();
     clearCycleLog();
     error_.clear();
@@ -239,10 +239,14 @@ bool Machine::tick() {
     return true;
 }
 
-void Machine::run_for(uint64_t ticks) {
+void Machine::run_for(uint64_t at_crystal_ticks) {
+    const unsigned partial = unsigned(at_crystal_ticks % AtClock::kDivider) + at_crystal_remainder_;
+    at_crystal_remainder_ = partial % AtClock::kDivider;
+    runCycles(at_crystal_ticks / AtClock::kDivider + partial / AtClock::kDivider);
+}
+
+void Machine::runCycles(uint64_t cycles) {
     if (state_ == MachineState::Shutdown || state_ == MachineState::CpuError) { return; }
-    const auto cycles = ticks / 3 + (ticks % 3 + master_remainder_) / 3;
-    master_remainder_ = unsigned((ticks % 3 + master_remainder_) % 3);
     for (uint64_t i = 0; i < cycles; ++i) { if (!tick()) { break; } }
 }
 

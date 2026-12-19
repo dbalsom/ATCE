@@ -17,7 +17,8 @@ public:
         bool operator==(const Key&) const = default;
     };
 
-    void reset() { *this = Keyboard{}; }
+    explicit Keyboard(unsigned bus_hz) : bus_hz_(bus_hz) {}
+    void reset() { *this = Keyboard{bus_hz_}; }
 
     uint8_t status() const {
         return 0x10 | (command_byte_ & 0x04) | (command_write_ ? 8 : 0) |
@@ -32,7 +33,7 @@ public:
         command_write_ = command;
         input_ = value;
         // Give firmware time to observe the input-buffer-full bit before consuming the byte.
-        busy_ticks_ = 128;
+        busy_ticks_ = 27 * (bus_hz_ / 1'000'000); // About 27 microseconds.
     }
 
     void tick() {
@@ -49,7 +50,7 @@ public:
                 emitKey(repeat_key_, true);
             }
             // The rate byte encodes a period of (8 + A) * 2^B / 240 seconds.
-            repeat_ticks_ = (kBusHz / 240) * (8 + (rate_ & 7)) * (1u << ((rate_ >> 3) & 3));
+            repeat_ticks_ = bus_hz_ * (8 + (rate_ & 7)) * (1u << ((rate_ >> 3) & 3)) / 240;
         }
 
         if (!output_ && !replies_.empty()) {
@@ -116,7 +117,7 @@ public:
                 case 0x58: case 0x77: case 0x7e: return; // Lock keys
             }
             repeat_key_ = key;
-            repeat_ticks_ = (kBusHz / 4) * (1 + ((rate_ >> 5) & 3));
+            repeat_ticks_ = (bus_hz_ / 4) * (1 + ((rate_ >> 5) & 3));
         }
     }
 
@@ -334,7 +335,7 @@ private:
     uint8_t keyboard_parameter_ = 0;
     uint8_t scan_set_ = 2;
     uint8_t rate_ = 0x2b;
-    static constexpr unsigned kBusHz = 14318180 / 3;
+    unsigned bus_hz_;
     unsigned repeat_ticks_ = 0;
     Key repeat_key_{};
     uint8_t modifiers_ = 0;

@@ -68,10 +68,21 @@ MachineConfig readConfig(const fs::path& file) {
     std::ifstream input(file, std::ios::binary);
     if (!input) { throw std::runtime_error("cannot open configuration file"); }
     const auto root = toml::parse(input);
-    asTable(root, "configuration", {"bios", "rom", "storage", "memory", "video"});
+    asTable(root, "configuration", {"clock", "bios", "rom", "storage", "memory", "video"});
 
     MachineConfig config;
     const auto directory = file.parent_path();
+
+    if (const auto* node = root.get("clock")) {
+        const auto& table = asTable(*node, "clock", {"at_crystal_mhz"});
+        if (const auto* crystal = table.get("at_crystal_mhz")) {
+            const auto* value = crystal->as_integer();
+            if (!value || (value->get() != 12 && value->get() != 16)) {
+                throw std::runtime_error("clock.at_crystal_mhz must be the integer 12 or 16");
+            }
+            config.at_crystal = static_cast<AtCrystal>(value->get());
+        }
+    }
 
     if (const auto* node = root.get("video")) {
         const auto& table = asTable(*node, "video", {"adapter", "ega_switches", "rom"});

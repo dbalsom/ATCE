@@ -4,6 +4,9 @@
 even = 'roms/BIOS_5170_20OCT87_U27_AWARD_3.03GS_27256.BIN'
 odd  = 'roms/BIOS_5170_20OCT87_U47_AWARD_3.03GS_27256.BIN'
 
+[clock]
+at_crystal_mhz = 16 # 16 for an 8 MHz AT, 12 for a 6 MHz AT
+
 [video]
 # Uses the built-in 80286 VGA BIOS.
 adapter = 'vga'

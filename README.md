@@ -66,12 +66,13 @@ resolve relative to the working directory.
 
 | Setting | Meaning |
 | --- | --- |
+| `clock.at_crystal_mhz` | AT crystal in MHz. Choose `16` (default) for an 8 MHz CPU and bus, or `12` for 6 MHz.|
 | `memory.conventional_kib` | Conventional RAM starting at physical address zero, in whole KiB from 0 to 640. The default of 640 maps RAM through `0x9FFFF`. |
 | `memory.extended_kib` | Extended RAM starting at `0x100000`, in whole KiB. Set to 0 to disable it. If you omit this setting, ATCE maps the full 15232 KiB through `0xFDFFFF`. |
 | `bios.path` | System BIOS image, 16 bytes through 64 KiB. |
 | `bios.even`, `bios.odd` | Two equal-length chip dumps at an even base. Each chip is mapped to its own bus lane at both BIOS addresses. |
 | `bios.address` | Physical base of the system BIOS. Defaults to 1 MiB minus the image size, with mirroring at the end of the address space for the RESET vector. |
-| `[[rom]]` | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. Each chip starts at the first address of its parity at or above the base, then advances by two. Overlap is checked independently for each lane. |
+| `[[rom]]` | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. |
 | `storage.floppy0_type`, `storage.floppy1_type` | Drive types for A and B. Defaults are `'1.2m'` and `'1.44m'`. |
 | `storage.floppy0`, `storage.floppy1` | Optional paths to raw floppy images for A and B. |
 | `storage.nvram` | Optional raw 64-byte RTC/CMOS image. The default configuration uses `state/at.nvram`. |

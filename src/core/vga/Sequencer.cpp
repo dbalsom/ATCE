@@ -2,14 +2,10 @@
 // Copyright (C) 2022-2027 Daniel Balsom
 #include "Sequencer.h"
 #include <algorithm>
+#include "../AtClock.h"
 
 namespace vga
 {
-namespace
-{
-constexpr unsigned kOscHz = 14'318'180;
-}
-
 Sequencer::Sequencer(VideoAdapter adapter) : ega_(adapter == VideoAdapter::EGA), vram_(4 * kPlaneSize) { reset(); }
 
 void Sequencer::reset() {
@@ -23,12 +19,12 @@ void Sequencer::reset() {
 }
 
 void Sequencer::selectClock(bool alternate) {
-    dot_hz_ = ega_ ? (alternate ? 16257000 : kOscHz) : (alternate ? 28322000 : 25175000);
+    dot_hz_ = ega_ ? (alternate ? 16257000 : AtClock::kOscHz) : (alternate ? 28322000 : 25175000);
 }
 
 void Sequencer::updateClock() {
     dots_ = (regs_[1] & 1) ? 8 : 9;
-    character_period_ = kOscHz * charClock();
+    character_period_ = AtClock::kOscHz * charClock();
 }
 
 void Sequencer::writeData(uint8_t value) {

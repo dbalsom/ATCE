@@ -12,9 +12,9 @@
 #include "core/Log.h"
 
 SDL_AppResult runBenchmark(Machine& machine) {
-    constexpr double kCpuHz = 14318180.0 / 3.0;
+    const double cpu_hz = machine.cpuHz();
     constexpr double kMaxVirtualSeconds = 120.0;
-    constexpr auto max_cycles = static_cast<uint64_t>(kCpuHz * kMaxVirtualSeconds);
+    const auto max_cycles = static_cast<uint64_t>(cpu_hz * kMaxVirtualSeconds);
 
     double elapsed_seconds = 0.0;
     {
@@ -30,7 +30,7 @@ SDL_AppResult runBenchmark(Machine& machine) {
         while (machine.isRunning() && machine.cycleCount() < max_cycles) {
             constexpr uint64_t kSliceCycles = 10000;
             const uint64_t cycles = std::min(kSliceCycles, max_cycles - machine.cycleCount());
-            machine.run_for(cycles * 3);
+            machine.runCycles(cycles);
         }
         elapsed_seconds = static_cast<double>(SDL_GetPerformanceCounter() - start) / frequency;
     }
@@ -39,11 +39,12 @@ SDL_AppResult runBenchmark(Machine& machine) {
     const uint64_t cycles = machine.cycleCount();
     const uint64_t instructions = machine.instructionCount();
     const uint64_t frames = machine.getBus()->vga().frameCount();
-    const double virtual_seconds = static_cast<double>(cycles) / kCpuHz;
+    const double virtual_seconds = static_cast<double>(cycles) / cpu_hz;
     const double cycles_per_second = elapsed_seconds > 0.0 ? cycles / elapsed_seconds : 0.0;
     const double instructions_per_second = elapsed_seconds > 0.0 ? instructions / elapsed_seconds : 0.0;
 
     std::printf("CPU: %s\n", machine.getCpuName().c_str());
+    std::printf("  Configured clock:  %.3f MHz\n", cpu_hz / 1e6);
     std::printf("ATCE benchmark: %s\n",
                 reached_bootstrap ? "reached BIOS bootstrap (INT 19h)" : "stopped before BIOS bootstrap");
     std::printf("  Wall time:         %.6f s\n", elapsed_seconds);
@@ -54,7 +55,7 @@ SDL_AppResult runBenchmark(Machine& machine) {
     std::printf("  Cycles/sec (CPS):   %.0f\n", cycles_per_second);
     std::printf("  Instructions/sec:  %.0f (%.3f MIPS)\n", instructions_per_second, instructions_per_second / 1e6);
     std::printf("  Cycles/instruction: %.3f\n", instructions > 0 ? static_cast<double>(cycles) / instructions : 0.0);
-    std::printf("  Realtime speed:    %.3fx\n", cycles_per_second / kCpuHz);
+    std::printf("  Realtime speed:    %.3fx\n", cycles_per_second / cpu_hz);
     std::printf("  %s frames:        %llu\n", machine.getBus()->vga().name(), static_cast<unsigned long long>(frames));
 
     if (!reached_bootstrap) {

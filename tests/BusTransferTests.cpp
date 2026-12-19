@@ -177,7 +177,7 @@ static void ioPortDecoding() {
     require(read(0x0021) == 0x5a, "primary PIC ignores A1-A4 and A10-A15");
 
     write(0x046e, 0xaa);
-    ticks(bus, 128);
+    ticks(bus, bus.clock().busHz() / 1'000'000 * 27);
     require((read(0x0064) & 1) && read(0x046a) == 0x55, "8042 status and data mirrors share the output buffer");
 
     write(0x046f, 3);
@@ -596,7 +596,7 @@ static void refreshWithDmaMasked() {
     writePort(bus, 0x8f, 0xab);
     const auto initial = readPort(bus, 0x61) & 0x10;
     unsigned rows = 0;
-    for (unsigned clock = 0; clock < 30000 && rows < 257; ++clock) {
+    for (unsigned clock = 0; clock < bus.clock().busHz() / 200 && rows < 257; ++clock) {
         bus.tick();
         if (bus.getBusOperation() == BusStatus::MemoryRead) {
             require(bus.getDMAAddress() == (0xab0000u | (rows & 0xff)),
@@ -657,8 +657,8 @@ static void resetAndDma() {
         "conversion resumes after DMA releases the bus");
 }
 
-static void keyboardController() {
-    Bus bus;
+static void keyboardController(AtCrystal crystal) {
+    Bus bus(Memory::kMaxConventionalKiB, Memory::kMaxExtendedKiB, {}, kDefaultFloppyDrives, crystal);
     bus.reset();
     auto read = [&](unsigned port) {
         bus.startAccess(port, BusStatus::IoRead, 1);
@@ -668,7 +668,7 @@ static void keyboardController() {
         bus.startAccess(port, BusStatus::IoWrite, 1);
         bus.writeTransfer(port, value, 1, BusStatus::IoWrite);
         require(read(0x64) & 2, "8042 input is busy after a host write");
-        ticks(bus, 128);
+        ticks(bus, bus.clock().busHz() / 1'000'000 * 27);
         require(!(read(0x64) & 2), "8042 consumed the host write");
     };
 
@@ -809,7 +809,8 @@ static void postCard() {
 }
 
 int main() {
-    keyboardController();
+    keyboardController(AtCrystal::MHz12);
+    keyboardController(AtCrystal::MHz16);
     systemControlPortB();
     postCard();
 

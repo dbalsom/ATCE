@@ -1,6 +1,11 @@
 # Copy to atce.toml or select this file with --config. Relative paths start
 # in this file's directory. Uncomment the settings you want to use.
 
+[clock]
+# The CPU and bus run at half this frequency. Choose 16 (8 MHz, default)
+# or 12 (6 MHz). OSC stays at 14.31818 MHz and drives the PIT through a /12 divider.
+at_crystal_mhz = 16
+
 [bios]
 # Supply your own AT system BIOS. For a linear image:
 path = 'roms/system.bin'

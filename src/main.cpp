@@ -93,6 +93,8 @@ struct Config
 // Main application context. Holds SDL objects, Machine instance, and UI state.
 struct AppContext
 {
+    explicit AppContext(std::unique_ptr<Machine> startup_machine) : machine(std::move(startup_machine)) {}
+
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     SDL_AudioDeviceID audio_device = 0;
@@ -123,8 +125,7 @@ struct AppContext
     uint64_t utilization_cycles{0};
 
     // Emulated time follows the wall clock, independently of presentation.
-    double crystal_hz{14318180.0}; // 14.31818 MHz
-    EmulationClock cpu_clock{crystal_hz / 3.0, counter_frequency};
+    EmulationClock cpu_clock{static_cast<double>(machine->cpuHz()), counter_frequency};
     bool emulation_running{false};
     double audio_rate_ratio{1.0};
 
@@ -181,7 +182,7 @@ struct AppContext
             return 0;
         }
         const double execution_seconds = static_cast<double>(utilization_counter_ticks) / counter_frequency;
-        const double virtual_seconds = static_cast<double>(utilization_cycles) / (crystal_hz / 3.0);
+        const double virtual_seconds = static_cast<double>(utilization_cycles) / machine->cpuHz();
         // Truncate so 100% is reserved for work that reaches or exceeds its budget.
         return static_cast<int>(std::clamp(100.0 * execution_seconds / virtual_seconds, 0.0, 100.0));
     }
@@ -244,14 +245,13 @@ struct AppContext
 
         uint64_t remaining_cycles = cpu_clock.cyclesDue(now, cycles_before, is_running);
         // About 1 ms per slice keeps audio generation granular even after a stall.
-        const auto max_slice_cycles = static_cast<uint64_t>(crystal_hz / 3.0 / 1000.0);
+        const uint64_t max_slice_cycles = machine->cpuHz() / 1000;
 
         // Time emulation and audio generation, independently of host presentation.
         const Uint64 emulation_start = SDL_GetPerformanceCounter();
         while (remaining_cycles > 0) {
             const uint64_t slice_cycles = std::min(remaining_cycles, max_slice_cycles);
-            // Machine takes crystal ticks: convert whole CPU cycles exactly once.
-            machine->run_for(slice_cycles * 3);
+            machine->runCycles(slice_cycles);
             remaining_cycles -= slice_cycles;
 
             const auto pit_ticks = machine->getElapsedPitTicks(true);
@@ -566,13 +566,12 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     auto* machine = startup_machine.get();
 
     // Set up our emulator application context.
-    auto* ctx = new AppContext();
+    auto* ctx = new AppContext(std::move(startup_machine));
     ctx->window = window;
     ctx->renderer = renderer;
     ctx->audio_device = audio_device;
     ctx->mixer = mixer;
     ctx->pc_speaker_stream = stream;
-    ctx->machine = std::move(startup_machine);
     const auto& settings = machine->configuration();
     for (size_t i = 0; i < settings.floppy.size(); ++i) {
         ctx->floppy_filenames[i] = floppyFilename(settings.floppy[i]);
@@ -582,8 +581,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     // Initialize Blip_Buffer
     ctx->blip_buf.sample_rate(AUDIO_SAMPLE_RATE);
     ctx->blip_buf.bass_freq(200); // 200Hz high-pass filter to reduce bass rumble
-    // PIT clock is (crystal / 12) or ~ 1.19318 MHz
-    ctx->blip_buf.clock_rate(static_cast<long>(ctx->crystal_hz / 12.0));
+    ctx->blip_buf.clock_rate(static_cast<long>(AtClock::kPitHz));
     ctx->blip_synth.volume(0.25);
     ctx->blip_synth.output(&ctx->blip_buf);
 

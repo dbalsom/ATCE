@@ -41,10 +41,8 @@ void CpuStatusWindow::show(bool* open) {
                 }
             }
             ImGui::SameLine();
-            // The 'Cycle' button advances a single CPU cycle (3 crystal ticks)
-            // TODO: get the divisor at runtime
             if (ImGui::Button("Cycle")) {
-                _machine->run_for(3);
+                _machine->runCycles(1);
             }
             ImGui::SameLine();
             // The 'Step' button advances to the next instruction boundary
@@ -74,7 +72,7 @@ void CpuStatusWindow::show(bool* open) {
                 ImGui::SameLine();
                 ImGui::Text("Last step: %llu cycle(s)", static_cast<unsigned long long>(last_step_cycles));
             }
-            //ImGui::Text("Effective: %.3f MHz", app->smoothedMhz);
+            ImGui::Text("CPU clock: %u MHz", _machine->cpuHz() / 1'000'000);
             ImGui::Separator();
 
             ImGui::Text("Registers:");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
+#include "AtClock.h"
 #include "FloppyConfig.h"
 #include "Memory.h"
 #include "vga/VideoConfig.h"
@@ -25,6 +26,7 @@ struct RomConfig {
 };
 
 struct MachineConfig {
+    AtCrystal at_crystal = AtClock::kDefaultCrystal;
     std::filesystem::path bios;
     std::filesystem::path bios_even;
     std::filesystem::path bios_odd;

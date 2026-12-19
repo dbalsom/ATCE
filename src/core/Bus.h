@@ -14,6 +14,7 @@
 #include "Log.h"
 #include "cpu_types.h"
 
+#include "AtClock.h"
 #include "Memory.h"
 #include "Dmac.h"
 #include "Fdc.h"
@@ -52,12 +53,14 @@ public:
     };
     const DataBus& dataBus() const { return data_bus_; }
     std::optional<uint8_t> postCode() const { return post_code_; }
+    [[nodiscard]] const AtClock& clock() const { return clock_; }
 
     explicit Bus(const uint32_t conventional_kib = Memory::kMaxConventionalKiB,
                  const uint32_t extended_kib = Memory::kMaxExtendedKiB,
-                 VideoConfig video = {}, FloppyDriveTypes floppy_types = kDefaultFloppyDrives)
-        : memory_(conventional_kib, extended_kib), vga_(video), ide_(14318180 / 3),
-          fdc_(floppy_types) {
+                 VideoConfig video = {}, FloppyDriveTypes floppy_types = kDefaultFloppyDrives,
+                 AtCrystal crystal = AtClock::kDefaultCrystal)
+        : clock_(crystal), memory_(conventional_kib, extended_kib), vga_(video), ide_(clock_.busHz()),
+          fdc_(floppy_types), kb_(clock_.busHz()) {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
         // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.
@@ -140,7 +143,8 @@ public:
         fdc_.reset();
         kb_.reset();
         vga_.reset();
-        pit_phase_ = 2;
+        clock_.reset();
+        pit_phase_ = 0;
         last_counter0_output_ = false;
         last_counter1_output_ = true;
         refresh_pending_ = false;
@@ -165,7 +169,7 @@ public:
         pit_.stubInit();
         pit_.setGate(2, system_control_b_ & kTimer2Gate);
         updateSpeaker();
-        pit_phase_ = 2;
+        pit_phase_ = 0;
         last_counter0_output_ = true;
     }
 
@@ -207,11 +211,10 @@ public:
     }
 
     void tick() {
-        _ticks++;
-        // One bus clock spans three 14.31818 MHz crystal periods.
-        rtc_clock_ += 3 * 32768;
-        if (rtc_clock_ >= 14318180) {
-            rtc_clock_ -= 14318180;
+        const auto osc_ticks = clock_.tick();
+        rtc_clock_ += 32768;
+        if (rtc_clock_ >= clock_.busHz()) {
+            rtc_clock_ -= clock_.busHz();
             rtc_.tick();
             setIRQLine(8, rtc_.interruptPending());
         }
@@ -221,13 +224,11 @@ public:
             }
             setIRQLine(14, ide_.interruptPending());
         }
-        vga_.advanceOsc(3);
+        vga_.advanceOsc(osc_ticks);
         setIRQLine(9, vga_.interruptPending()); // ISA IRQ2 on the AT
-        pit_phase_++;
-
-        // Handle PIT updates every 4 CPU cycles.
-        if (pit_phase_ == 4) {
-            pit_phase_ = 0;
+        pit_phase_ += osc_ticks;
+        if (pit_phase_ >= AtClock::kPitDivider) {
+            pit_phase_ -= AtClock::kPitDivider;
             pit_.tick();
             bool counter0Output = pit_.getOutput(0);
             if (last_counter0_output_ != counter0Output) {
@@ -243,16 +244,15 @@ public:
             last_counter1_output_ = counter1Output;
 
             updateSpeaker();
+
+            // Keep the floppy controller's coarse delay timer at OSC / 49152.
+            if ((pit_.getTicks() & 0xfff) == 0) {
+                fdc_.tick();
+            }
         }
 
-        // Award BIOS checks controller busy too fast forthe slow tick (27µs)
         kb_.tick();
         setIRQLine(1, kb_.interruptPending());
-
-        if ((_ticks & 0x3FFF) == 0) {
-            // Tick the FDC. The FDC needs to be ticked to simulate operational delays.
-            fdc_.tick();
-        }
 
         // // Handle FDC interrupts
         // if (_fdc.pollIrq()) {
@@ -554,7 +554,7 @@ public:
     bool interruptPending() { return pic_.interruptPending(); }
 
     [[nodiscard]] int pitBits() const {
-        return (pit_phase_ == 1 || pit_phase_ == 2 ? 1 : 0) | ((system_control_b_ & kTimer2Gate) ? 2 : 0) |
+        return (pit_phase_ >= AtClock::kPitDivider / 2 ? 1 : 0) | ((system_control_b_ & kTimer2Gate) ? 2 : 0) |
                (pit_.getOutput(2) ? 4 : 0);
     }
 
@@ -873,6 +873,7 @@ private:
         sDelayedT3,
     };
 
+    AtClock clock_;
     Memory memory_;
     DataBus data_bus_;
     std::optional<uint8_t> post_code_;
@@ -899,7 +900,7 @@ private:
     FDC fdc_;
     Keyboard kb_;
     uint8_t system_control_b_ = kDisableParityCheck | kDisableChannelCheck;
-    int pit_phase_;
+    unsigned pit_phase_ = 0;
     bool last_counter0_output_;
     bool last_counter1_output_;
     bool refresh_pending_ = false;
@@ -923,5 +924,4 @@ private:
     bool previous_passive_or_halt_;
     bool last_non_dma_ready_;
     PcSpeakerCallback speaker_callback_{nullptr};
-    uint64_t _ticks{0};
 };

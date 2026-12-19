@@ -145,7 +145,7 @@ struct Drive
 
 class FDC
 {
-    static constexpr uint64_t RESET_TICKS = 22; // ~25ms
+    static constexpr uint64_t RESET_TICKS = 22; // About 75 ms at OSC / 49152.
 
 public:
     // ------------------------------- Lifecycle ------------------------------

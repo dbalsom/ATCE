@@ -6,6 +6,46 @@
 
 static void check(bool value, const char* message) { if (!value) { throw std::runtime_error(message); } }
 
+static void testClocks(AtCrystal crystal, unsigned cpu_hz) {
+    MachineConfig config;
+    config.at_crystal = crystal;
+    Machine machine({}, config);
+    auto& bus = *machine.getBus();
+    constexpr uint8_t halt[16] = {0xf4};
+    bus.loadBios(halt);
+    machine.run();
+    machine.run_for(1);
+    check(machine.cycleCount() == 0 && bus.clock().cycles() == 0, "half a CLK carries to the next call");
+    machine.run_for(1);
+    check(machine.cycleCount() == 1 && bus.clock().cycles() == 1, "two crystal ticks advance CPU and bus once");
+
+    for (uint64_t cycle = 2; cycle <= 1000; ++cycle) {
+        machine.runCycles(1);
+        const uint64_t elapsed = cycle * 14'318'180;
+        const auto osc_ticks = elapsed / cpu_hz;
+        check(bus.clock().oscHigh() == (elapsed % cpu_hz < cpu_hz / 2), "OSC pin follows the independent crystal");
+        check(bus.vga().ticks() == osc_ticks, "video sees every OSC edge");
+        check(bus.pit()->getTicks() == osc_ticks / 12 && (bus.pitBits() & 1) == (osc_ticks % 12 >= 6),
+              "PIT clock is OSC divided by twelve");
+    }
+    machine.run_for(2 * (cpu_hz - 1000) - 1);
+    bus.rtc().select(0x0c);
+    check(!(bus.rtc().read() & 0x10), "RTC has not updated before one second");
+    machine.run_for(1);
+    check(machine.cycleCount() == cpu_hz && bus.clock().cycles() == cpu_hz, "one second at the selected speed");
+    check(bus.vga().ticks() == 14'318'180 && machine.getElapsedPitTicks(true) == 1'193'181,
+          "one second of OSC and speaker timing at either AT speed");
+    check(bus.rtc().read() & 0x10, "RTC updates after one second at either CPU speed");
+    // The eight OSC periods left over at the second boundary count toward the next PIT tick.
+    machine.runCycles(cpu_hz == 6'000'000 ? 2 : 3);
+    check(machine.getElapsedPitTicks(false) == 1, "PIT retains fractional time across audio frames");
+    machine.run_for(1);
+    machine.resetMachine();
+    machine.run_for(1);
+    check(machine.cycleCount() == 0 && bus.clock().cycles() == 0 && bus.vga().ticks() == 0 &&
+          bus.pit()->getTicks() == 0 && machine.cpuHz() == cpu_hz, "reset clears partial ticks and keeps the rate");
+}
+
 static void testVgaBios() {
     // Initialize the embedded option ROM, then call INT 10h from a RAM loop.
     constexpr uint8_t reset[16] = {
@@ -145,6 +185,8 @@ int main(int argc, char** argv) {
 
         return 0;
     }
+    testClocks(AtCrystal::MHz12, 6'000'000);
+    testClocks(AtCrystal::MHz16, 8'000'000);
     testVgaBios();
     Machine machine;
     // A far jump reloads CS from its special reset base, then run 286 PUSH imm16.
