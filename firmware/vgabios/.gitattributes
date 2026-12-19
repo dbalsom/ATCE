@@ -1,0 +1,3 @@
+# The Unix build scripts need LF. The DOS test program ships with CRLF.
+source/** text eol=lf
+source/tests/testbios.c -text whitespace=cr-at-eol

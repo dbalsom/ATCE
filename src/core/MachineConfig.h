@@ -2,6 +2,7 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 #include "Memory.h"
+#include "vga/VideoConfig.h"
 
 #include <array>
 #include <cstdint>
@@ -33,6 +34,8 @@ struct MachineConfig {
     std::array<std::filesystem::path, 2> device_vhd;
     uint32_t conventional_kib = Memory::kMaxConventionalKiB;
     uint32_t extended_kib = Memory::kMaxExtendedKiB;
+    VideoConfig video;
+    std::filesystem::path video_rom;
 };
 
 // An explicit file is required to exist. Otherwise try atce.toml in the

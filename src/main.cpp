@@ -54,7 +54,6 @@
 
 #include "core/Machine.h"
 
-#include "frontend/DisplayRenderer.h"
 #include "frontend/EmulationClock.h"
 #include "frontend/TestRunner.h"
 #include "frontend/keyboard.h"
@@ -124,14 +123,10 @@ struct AppContext
     bool emulation_running{false};
     double audio_rate_ratio{1.0};
 
-    // Display renderer and texture
-    DisplayRenderer display_renderer;
     SDL_Texture* display_texture{nullptr};
     bool display_texture_dirty{true};
-    uint64_t uploaded_cga_frame{0};
-    uint64_t last_cga_ticks{0};
-    uint8_t uploaded_cga_mode{0};
-    uint8_t uploaded_cga_border{0};
+    uint64_t uploaded_frame{0};
+    uint64_t last_video_ticks{0};
 
     bool show_about{false};
     bool show_post_card{false};
@@ -151,7 +146,6 @@ struct AppContext
     bool show_display_debug{false};
     bool cpu_running{true};
     bool show_disassembly{false};
-    bool display_composite{false}; // composite rendering enabled flag
 
     // CPU timing display
     uint64_t last_cycle_count{0};
@@ -297,45 +291,37 @@ struct AppContext
         emulation_running = machine->isRunning();
     }
 
-    void updateDisplayTexture(CGA* cga) {
-        const auto state = cga->getDebugState();
-        const uint8_t border = cga->getOverscanColor();
-        const bool reset = state.ticks < last_cga_ticks;
-        last_cga_ticks = state.ticks;
-        if (!display_texture_dirty && !reset && state.frame_count == uploaded_cga_frame &&
-            (!display_composite || (state.mode_byte == uploaded_cga_mode && border == uploaded_cga_border))) {
+    void updateDisplayTexture() {
+        const auto& card = machine->getBus()->vga();
+        const auto frames = card.frameCount();
+        const bool reset = card.ticks() < last_video_ticks;
+        last_video_ticks = card.ticks();
+        if (!display_texture_dirty && !reset && frames == uploaded_frame) {
             return;
         }
 
-        display_renderer.render(cga);
-
-        constexpr int row_bytes = DisplayRenderer::WIDTH * DisplayRenderer::BYTES_PER_PIXEL;
-        void* tex_pixels = nullptr;
-        int tex_pitch = 0;
-        bool uploaded = false;
-
-        if (SDL_LockTexture(display_texture, nullptr, &tex_pixels, &tex_pitch)) {
-            const uint8_t* src = display_renderer.pixels();
-            for (int y = 0; y < DisplayRenderer::HEIGHT; ++y) {
-                auto* dst_row = static_cast<uint8_t*>(tex_pixels) + static_cast<size_t>(y) * tex_pitch;
-                memcpy(dst_row, src + static_cast<size_t>(y) * row_bytes, row_bytes);
-            }
-            SDL_UnlockTexture(display_texture);
-            uploaded = true;
+        const auto& frame = card.frontBuffer();
+        const int width = static_cast<int>(frame.width);
+        const int height = static_cast<int>(frame.height);
+        if (display_texture && (display_texture->w != width || display_texture->h != height)) {
+            SDL_DestroyTexture(display_texture);
+            display_texture = nullptr;
         }
-        else {
-            uploaded = SDL_UpdateTexture(display_texture, nullptr, display_renderer.pixels(), row_bytes);
+        if (!width || !height) {
+            return;
         }
-
-        if (uploaded) {
-            uploaded_cga_frame = state.frame_count;
-            uploaded_cga_mode = state.mode_byte;
-            uploaded_cga_border = border;
-            display_texture_dirty = false;
+        if (!display_texture) {
+            display_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
+                                                width, height);
         }
-        else {
-            display_texture_dirty = true;
-            SDL_Log("CGA texture upload failed: %s", SDL_GetError());
+        static_assert(sizeof(Vga::Pixel) == 4);
+        display_texture_dirty = !display_texture ||
+            !SDL_UpdateTexture(display_texture, nullptr, frame.pixels.data(),
+                               width * static_cast<int>(sizeof(Vga::Pixel)));
+        if (display_texture_dirty) {
+            SDL_Log("%s texture upload failed: %s", card.name(), SDL_GetError());
+        } else {
+            uploaded_frame = frames;
         }
     }
 };
@@ -632,14 +618,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         }
     }
 
-    // Create the display texture (full front buffer size); aperture will be applied as source rect when rendering.
-    ctx->display_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
-                                             DisplayRenderer::WIDTH, DisplayRenderer::HEIGHT);
-    if (!ctx->display_texture) {
-        SDL_Log("Failed to create display texture: %s", SDL_GetError());
-        // return SDL_APP_FAILURE;
-    }
-
     // Register our various debug windows with the AppContext's dbgManager
     ctx->dbg_manager.addWindow("Disassembly", std::make_unique<DisassemblyWindow>(machine), &ctx->show_disassembly);
     ctx->dbg_manager.addWindow("Cpu Status", std::make_unique<CpuStatusWindow>(machine), &ctx->show_cpu_viewer);
@@ -751,16 +729,17 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     app->fps_timer += delta;
 
     // Advance emulation and see if frames were emitted
-    const auto virtual_frames_before = app->machine->getBus()->cga()->getDebugState().frame_count;
+    auto* bus = app->machine->getBus();
+    const auto virtual_frames_before = bus->vga().frameCount();
     app->advanceEmulation(now, delta);
-    if (const auto virtual_frames_after = app->machine->getBus()->cga()->getDebugState().frame_count;
+    if (const auto virtual_frames_after = bus->vga().frameCount();
         virtual_frames_after >= virtual_frames_before) {
         app->virtual_frame_count += virtual_frames_after - virtual_frames_before;
     }
 
     // Set window title with perf stats
     if (app->fps_timer >= 0.5) {
-        // Measure host presentations and completed CGA frames over the same wall-clock interval.
+        // Measure host presentations and completed video frames over the same wall-clock interval.
         app->fps = static_cast<float>(app->frame_count / app->fps_timer);
         app->virtual_refresh_hz = static_cast<double>(app->virtual_frame_count) / app->fps_timer;
         app->frame_count = 0;
@@ -771,8 +750,8 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->resetUtilization();
 
         char title[128];
-        snprintf(title, sizeof(title), "ATCE — %.1f FPS | CPU %.2f MHz | CGA %.1f Hz | %d%%", app->fps,
-                 app->effective_mhz, app->virtual_refresh_hz, utilization);
+        snprintf(title, sizeof(title), "ATCE — %.1f FPS | CPU %.2f MHz | %s %.1f Hz | %d%%", app->fps,
+                 app->effective_mhz, bus->vga().name(), app->virtual_refresh_hz, utilization);
         SDL_SetWindowTitle(app->window, title);
     }
 
@@ -815,7 +794,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     }
 
     // Draw the main menu bar
+    float menu_height = 0.0f;
     if (ImGui::BeginMainMenuBar()) {
+        menu_height = ImGui::GetWindowHeight();
         if (ImGui::BeginMenu("Emulator")) {
             if (ImGui::MenuItem("About...")) {
                 app->show_about = true; // open modal dialog
@@ -855,18 +836,6 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             ImGui::EndMenu();
         }
 
-        // Display menu for video output options
-        if (ImGui::BeginMenu("Display")) {
-            bool composite = app->display_composite;
-            if (ImGui::MenuItem("Composite", nullptr, &composite)) {
-                app->display_composite = composite;
-                app->display_renderer.setComposite(composite);
-                app->display_texture_dirty = true;
-            }
-            ImGui::EndMenu();
-        }
-
-        // Media menu for loading disk images
         if (ImGui::BeginMenu("Media")) {
             if (ImGui::MenuItem("Load floppy image...", nullptr, false, !file_dialog_open)) {
                 // Allocate filters on the heap; they must remain valid until the callback runs.
@@ -974,10 +943,8 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         ImGui::End();
     }
 
-    // Memory viewers are registered into DebuggerManager and will be drawn via dbgManager.showAll().
-    // (No manual DrawWindow call here to avoid duplicate windows/menu items.)
-
-    // Show any registered debug windows
+    // Replace resized textures before the display debugger records an ImGui image.
+    app->updateDisplayTexture();
     app->dbg_manager.showAll();
 
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -998,39 +965,17 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
     ImGui::Render();
 
-    // Update and render display texture (CGA) before ImGui is drawn so UI overlays appear on top.
-    if (app->display_texture && app->machine) {
-        if (auto* bus = app->machine->getBus()) {
-            if (auto* cga = bus->cga()) {
-                app->updateDisplayTexture(cga);
-                const auto aperture = CGA::getDisplayAperture();
-                SDL_Rect src_rect_i{.x = static_cast<int>(aperture.x),
-                                    .y = static_cast<int>(aperture.y),
-                                    .w = static_cast<int>(aperture.w),
-                                    .h = static_cast<int>(aperture.h)};
-                SDL_FRect src_rect_f{.x = static_cast<float>(src_rect_i.x),
-                                     .y = static_cast<float>(src_rect_i.y),
-                                     .w = static_cast<float>(src_rect_i.w),
-                                     .h = static_cast<float>(src_rect_i.h)};
-                SDL_Rect dst;
-                int ww, wh;
-                SDL_GetWindowSize(app->window, &ww, &wh);
-                dst.x = 0;
-                dst.y = 0;
-                dst.w = ww;
-                dst.h = wh;
-                SDL_FRect dstF{.x = 0.0f, .y = 0.0f, .w = static_cast<float>(ww), .h = static_cast<float>(wh)};
-                if (!SDL_RenderTexture(app->renderer, app->display_texture, &src_rect_f, &dstF)) {
-                    SDL_Log("SDL_RenderTexture failed: %s", SDL_GetError());
-                    SDL_SetRenderDrawColor(app->renderer, 0xFF, 0x00, 0xFF, 0xFF);
-                    SDL_RenderFillRect(app->renderer, &dstF);
-                    SDL_SetRenderDrawColor(app->renderer, 0, 0, 0, 255);
-                }
-            }
+    // Keep the guest display and ImGui in the same coordinates on high-DPI displays.
+    auto* draw_data = ImGui::GetDrawData();
+    SDL_SetRenderScale(app->renderer, draw_data->FramebufferScale.x, draw_data->FramebufferScale.y);
+    const SDL_FRect display{0.0f, menu_height, draw_data->DisplaySize.x, draw_data->DisplaySize.y - menu_height};
+    if (app->display_texture && display.w > 0 && display.h > 0) {
+        if (!SDL_RenderTexture(app->renderer, app->display_texture, nullptr, &display)) {
+            SDL_Log("SDL_RenderTexture failed: %s", SDL_GetError());
         }
     }
 
-    ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), app->renderer);
+    ImGui_ImplSDLRenderer3_RenderDrawData(draw_data, app->renderer);
     if (SDL_RenderPresent(app->renderer)) {
         app->frame_count++;
     }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #include "MemoryViewerWindow.h"
-#include "../core/Cga.h"
 #include "../core/Machine.h"
 
 void MemoryViewerWindow::show(bool *open) {
@@ -15,16 +14,8 @@ void MemoryViewerWindow::show(bool *open) {
 
     // ReSharper disable once CppDFAUnreachableCode
     if (_vramMode) {
-        // Resolve CGA via machine->getBus()->cga() to avoid storing a direct CGA pointer
-        auto* cga = _machine->getBus()->cga();
-        if (!cga) {
-            ImGui::Begin("VRAM Viewer", open);
-            ImGui::Text("CGA unavailable");
-            ImGui::End();
-            return;
-        }
-        // DrawWindow manages its own ImGui window and its own Open flag.
-        _memEditor.DrawWindow("VRAM Viewer", cga->getMem(), cga->getMemSize());
+        auto vram = _machine->getBus()->vga().vram();
+        _memEditor.DrawWindow("VRAM Viewer", vram.data(), vram.size());
         // If the memory editor's internal Open was closed via the window close button,
         // propagate that to the external visibility pointer so DebuggerManager hides this window.
         if (! _memEditor.Open) {

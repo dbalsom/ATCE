@@ -2,19 +2,19 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
-#include <cassert>
 #include <array>
+#include <cassert>
+#include <cstdint>
 #include <format>
 #include <optional>
 #include <span>
 #include <stdexcept>
-#include <cstdint>
 #include <vector>
+#include "../atce.h"
 #include "Log.h"
 #include "cpu_types.h"
 
 #include "Memory.h"
-#include "Cga.h"
 #include "Dmac.h"
 #include "Fdc.h"
 #include "IdeController.h"
@@ -22,10 +22,7 @@
 #include "Pic.h"
 #include "Pit.h"
 #include "Rtc.h"
-
-#define CGA_ADDRESS 0xB8000
-// The 32 KiB CPU aperture mirrors CGA's 16 KiB VRAM (address bit 14 is ignored).
-#define CGA_APERTURE_SIZE 0x8000
+#include "vga/Vga.h"
 
 class Bus
 {
@@ -57,8 +54,9 @@ public:
     std::optional<uint8_t> postCode() const { return post_code_; }
 
     explicit Bus(const uint32_t conventional_kib = Memory::kMaxConventionalKiB,
-                 const uint32_t extended_kib = Memory::kMaxExtendedKiB)
-        : memory_(conventional_kib, extended_kib), ide_(14318180 / 3) {
+                 const uint32_t extended_kib = Memory::kMaxExtendedKiB,
+                 VideoConfig video = {})
+        : memory_(conventional_kib, extended_kib), vga_(video), ide_(14318180 / 3) {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
         // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.
@@ -75,7 +73,8 @@ public:
     [[nodiscard]] bool isRom(uint32_t address) const { return memory_.romByte(address) != nullptr; }
 
     // Device accessors
-    CGA* cga() { return &cga_; }
+    Vga& vga() { return vga_; }
+    const Vga& vga() const { return vga_; }
     PIC* pic() { return &pic_; }
     RTC& rtc() { return rtc_; }
     PIT* pit() { return &pit_; }
@@ -108,19 +107,16 @@ public:
     [[nodiscard]] uint8_t peek(const uint32_t address) const {
         if (const auto* byte = memory_.romByte(address)) { return *byte; }
         if (memory_.isRam(address)) { return memory_.readRam(address); }
-        if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
-            return cga_.readMem(address - CGA_ADDRESS);
-        }
-        return 0xff;
+        return vga_.peekMem(address);
     }
 
-    // Debug writes use the same writable RAM and CGA regions as CPU writes.
+    // Debug writes use the same writable RAM and video regions as CPU writes.
     void writeMemoryByte(uint32_t address, uint8_t data) {
         if (isRom(address)) { return; }
         if (memory_.isRam(address)) {
             memory_.writeRam(address, data);
-        } else if (address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE) {
-            cga_.writeMem(address - CGA_ADDRESS, data);
+        } else {
+            vga_.writeMem(address, data);
         }
     }
 
@@ -142,7 +138,7 @@ public:
         ide_.reset();
         fdc_.reset();
         kb_.reset();
-        cga_.reset();
+        vga_.reset();
         pit_phase_ = 2;
         last_counter0_output_ = false;
         last_counter1_output_ = true;
@@ -153,8 +149,6 @@ public:
         address_ = 0;
         bus_status_ = BusStatus::Passive;
         cycle_ = 0;
-        cga_wait_pending_ = false;
-        cga_ready_cycle_ = 0;
         conversion_phase_ = ConversionPhase::Idle;
         conversion_write_valid_ = false;
         dma_state_ = sIdle;
@@ -226,7 +220,8 @@ public:
             }
             setIRQLine(14, ide_.interruptPending());
         }
-        cga_.tick3();
+        vga_.advanceOsc(3);
+        setIRQLine(9, vga_.interruptPending()); // ISA IRQ2 on the AT
         pit_phase_++;
 
         // Handle PIT updates every 4 CPU cycles.
@@ -344,9 +339,6 @@ public:
             case sDelayedT1:
                 dma_state_ = sDelayedT2;
                 cycle_ = 0;
-                // A deferred CPU byte selects memory on its delayed T2.
-                // Completed accesses must not acquire another wait after DMA.
-                cga_ready_cycle_ = 0;
                 break;
             case sDelayedT2:
                 dma_state_ = sDelayedT3;
@@ -362,11 +354,6 @@ public:
         last_non_dma_ready_ = nonDMAReady();
         if (conversion_phase_ == ConversionPhase::Idle || (!getAEN() && dmaReady())) {
             ++cycle_;
-            if (cga_wait_pending_ && cycle_ == 1 && !getAEN() && dma_state_ != sDelayedT1) {
-                // Guessing at data conversion / DMA / CGA interaction here. don't take this as gospel
-                cga_ready_cycle_ = 2 + (cga_.memoryWaitTicks() + 2) / 3;
-                cga_wait_pending_ = false;
-            }
             tickDataConverter();
         }
     }
@@ -391,8 +378,8 @@ public:
             data_bus_.drive(width == 2 ? ide_.readData() : read());
         } else {
             data_bus_.data = 0;
-            if (data_bus_.lowEnabled()) { data_bus_.data = peek(address); }
-            if (data_bus_.highEnabled()) { data_bus_.data |= uint16_t(peek(address | 1u)) << 8; }
+            if (data_bus_.lowEnabled()) { data_bus_.data = readMemoryByte(address); }
+            if (data_bus_.highEnabled()) { data_bus_.data |= static_cast<uint16_t>(readMemoryByte(address | 1u)) << 8; }
         }
         return data_bus_.value();
     }
@@ -468,8 +455,9 @@ public:
             case 0x80:
                 dma_pages_[address_ & 0x0f] = data;
                 break;
-            case 0x03d0:
-                cga_.writeIO(address_ & 0x0f, data);
+            case 0x03c0:
+                vga_.writeIO(address_ & 0x3ff, data);
+                setIRQLine(9, vga_.interruptPending());
                 break;
             case IdeController::kDataPort:
             case IdeController::kControlPort:
@@ -529,8 +517,8 @@ public:
                     }
                 case 0x80:
                     return dma_pages_[address_ & 0x0f];
-                case 0x03d0:
-                    return cga_.readIO(address_ & 0x0f);
+                case 0x03c0:
+                    return vga_.readIO(address_ & 0x3ff);
                 case IdeController::kDataPort:
                 case IdeController::kControlPort: {
                     const auto value = ide_.readRegister(address_);
@@ -544,7 +532,7 @@ public:
             }
         }
 
-        return peek(address_);
+        return readMemoryByte(address_);
     }
 
     // Device IRQs 8-15 connect to inputs 0-7 of the secondary PIC.
@@ -626,9 +614,15 @@ public:
         return 0;
     }
 
-    [[nodiscard]] uint8_t getCGA() const { return cga_.masterClockPhase() >> 2; }
-
 private:
+    // Peeks should not set the EGA/VGA latches
+    uint8_t readMemoryByte(uint32_t address) {
+        if (address >= 0xa0000 && address < Vga::RomBase && !isRom(address)) {
+            return vga_.readMem(address);
+        }
+        return peek(address);
+    }
+
     void updatePicCascade() {
         // The secondary PIC's INT output drives IRQ2 on the primary PIC.
         const bool asserted = secondary_pic_.interruptPending();
@@ -646,7 +640,7 @@ private:
         Complete
     };
 
-    static uint16_t decodeIoPort(uint16_t port) {
+    static uint16_t decodeIoPort(const uint16_t port) {
         // IBM 5170 U123 selects a 32-port block with A5-A7 when A8 and A9 are low.
         // A10-A15 are unconnected to the planar decoder (Type 1 sheet 13, Type 2 sheet 12).
         if ((port & 0x0300) == 0) {
@@ -672,8 +666,9 @@ private:
             }
         }
 
-        // The IBM CGA checks A4-A9. The AT diskette adapter uses its primary port range.
-        if ((port & 0x03f0) == 0x03d0) { return 0x03d0; }
+        // The card selects the active monochrome or color CRTC.
+        const auto video_block = port & 0x03f0;
+        if (video_block >= 0x03b0 && video_block <= 0x03d0) { return 0x03c0; }
         if (port >= IdeController::kDataPort && port <= IdeController::kDataPort + 7) {
             return IdeController::kDataPort;
         }
@@ -705,10 +700,6 @@ private:
         address_ = address;
         bus_status_ = operation;
         cycle_ = 0;
-        cga_wait_pending_ = address >= CGA_ADDRESS && address < CGA_ADDRESS + CGA_APERTURE_SIZE && !isRom(address) &&
-            (operation == BusStatus::MemoryRead || operation == BusStatus::MemoryWrite ||
-             operation == BusStatus::InstructionFetch);
-        cga_ready_cycle_ = 0;
     }
 
     bool dataConversionReady() const {
@@ -761,9 +752,7 @@ private:
         if (bus_status_ == BusStatus::IoRead || bus_status_ == BusStatus::IoWrite) {
             return cycle_ > 2; // System board adds a wait state for onboard IO devices
         }
-        // Before T2 there is no MEMR/MEMW strobe; DMA can still steal T1.
-        // A pending selection during DMA stays unready until delayed T2.
-        return cga_wait_pending_ ? cycle_ == 0 : cycle_ >= cga_ready_cycle_;
+        return true;
     }
 
     [[nodiscard]] bool dack0() const {
@@ -830,7 +819,7 @@ private:
             }
             const bool floppy = dmac_.getActiveChannel() == 2;
             if (floppy && dmac_.isReading()) {
-                fdc_.dmaDeviceWrite(peek(address));
+                fdc_.dmaDeviceWrite(readMemoryByte(address));
             } else if (floppy && dmac_.isWriting()) {
                 writeMemoryByte(address, fdc_.dmaDeviceRead());
             }
@@ -849,7 +838,8 @@ private:
 
         auto* device = word_dma_devices_[channel - 1];
         if (secondary_dmac_.isReading() && device) {
-            const uint16_t word = peek(address) | (static_cast<uint16_t>(peek(address + 1)) << 8);
+            const uint16_t low = readMemoryByte(address);
+            const uint16_t word = low | (static_cast<uint16_t>(readMemoryByte(address + 1)) << 8);
             device->writeDmaWord(word);
         } else if (secondary_dmac_.isWriting()) {
             const uint16_t word = device ? device->readDmaWord() : 0xffff;
@@ -889,8 +879,6 @@ private:
     uint32_t cpu_address_mask_ = 0xffffff; // Sample the A20 gate at the start of each CPU transfer.
     BusStatus bus_status_;
     int cycle_;
-    bool cga_wait_pending_ = false;
-    int cga_ready_cycle_ = 0;
     ConversionPhase conversion_phase_ = ConversionPhase::Idle;
     uint32_t conversion_address_ = 0;
     unsigned conversion_lane_ = 0;
@@ -905,7 +893,7 @@ private:
     RTC rtc_;
     unsigned rtc_clock_ = 0;
     PIT pit_;
-    CGA cga_;
+    Vga vga_;
     IdeController ide_;
     FDC fdc_;
     Keyboard kb_;

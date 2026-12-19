@@ -11,7 +11,7 @@ void DisplayDebugWindow::show(bool* open) {
     }
     else {
         auto* tex = *_texPtr;
-        ImGui::Image(tex, ImVec2(912, 262));
+        ImGui::Image(tex, ImVec2(static_cast<float>(tex->w), static_cast<float>(tex->h)));
     }
     ImGui::End();
 }

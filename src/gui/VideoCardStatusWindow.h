@@ -2,8 +2,6 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
-#include <cstdint>
-
 #include "DebuggerWindow.h"
 
 class Machine;
@@ -23,7 +21,4 @@ public:
 
 private:
     Machine* _machine{nullptr};
-    uint64_t _prev_frame_count{0};
-    uint64_t _prev_ticks{0};
-    double _instant_refresh_hz{0.0};
 };

@@ -111,8 +111,14 @@
 
 /roms/*
 /packaging/xub/xub-r631-source.zip
+/firmware/vgabios/source/biossums
+/firmware/vgabios/source/vbetables-gen
+/firmware/vgabios/source/vbetables.h
+/firmware/vgabios/source/VGABIOS-lgpl-latest*.bin
+/firmware/vgabios/source/vgabios*.txt
 !/roms/README.md
 !/roms/ide_at.bin
+!/roms/VGABIOS-lgpl-latest.at.bin
 /roms/*.png
 /notes/glabios_checkpoints.txt
 

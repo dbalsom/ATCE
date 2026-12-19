@@ -27,8 +27,18 @@ set(EXECUTABLE_NAME ${PROJECT_NAME})
 
 add_executable(${EXECUTABLE_NAME})
 
+# Keep locally built ROMs, assembler listings and host tools out of the bundle.
+set(vgabios_sources
+    BUGS COPYING ChangeLog Makefile Notes README README.md TODO
+    at-int10.h at-shifts.sed biossums.c clext.c dataseghack
+    vbe.c vbe.h vbe_display_api.txt vbetables-gen.c vgabios.c vgabios.h vgafonts.h vgatables.h
+    tests/check_cpu.py tests/testbios.c
+    tests/lfbprof/Makefile tests/lfbprof/lfbprof.c tests/lfbprof/lfbprof.h)
+list(TRANSFORM vgabios_sources PREPEND "firmware/vgabios/source/")
+
 # Keep paths in the shipped configuration relative to its own directory.
 foreach(asset IN ITEMS atce.default.toml atce.example.toml roms/ide_at.bin
+        firmware/vgabios/README.md firmware/vgabios/COPYING ${vgabios_sources}
         packaging/xub/README.md packaging/xub/XUB-Copyrights.txt packaging/xub/XUB-LICENSE.txt)
     set(asset_source "${CMAKE_CURRENT_SOURCE_DIR}/${asset}")
     if(asset STREQUAL "packaging/xub/README.md" AND DEFINED ENV{GITHUB_ACTIONS})

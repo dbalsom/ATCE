@@ -5,6 +5,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 
 namespace fs = std::filesystem;
@@ -81,6 +82,65 @@ int main() {
         checkTemporaryFilePaths(workspace.root);
         const fs::path app = workspace.root / "app";
         check(loadMachineConfig({}, app).floppy0.empty(), "defaults without any TOML");
+        {
+            auto machine = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig({}, app));
+            auto& bus = *machine->getBus();
+            check(!bus.vga().isEga(), "VGA is the default adapter");
+            check(bus.peek(0xc0000) == 0x55 && bus.peek(0xc0001) == 0xaa && bus.peek(0xc0002) == 64,
+                  "default VGA option ROM header declares a 32 KiB image");
+            uint8_t checksum = 0;
+            for (uint32_t address = 0xc0000; address < 0xc8000; ++address) {
+                checksum += bus.peek(address);
+            }
+            check(checksum == 0 && bus.isRom(0xc7fff) && !bus.isRom(0xc8000),
+                  "VGA option ROM passes POST checksum and leaves space for IDE");
+            bus.writeMemoryByte(0xc0000, 0);
+            check(bus.peek(0xc0000) == 0x55, "default VGA ROM is read-only");
+        }
+        writeFile(app / "video.toml", "[video]\nadapter = 'ega'\n");
+        {
+            auto machine = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig(app / "video.toml", {}));
+            check(machine->getBus()->vga().isEga(), "select EGA");
+            check(!machine->getBus()->isRom(0xc0000), "EGA does not install the VGA BIOS");
+        }
+        writeFile("bad.toml", "[video]\nadapter = 'cga'\n");
+        expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "video.adapter");
+        writeFile(app / "video.toml", "[[rom]]\naddress = 0xc0000\npath = 'custom.bin'\n");
+        writeFile(app / "custom.bin", "custom");
+        {
+            auto machine = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig(app / "video.toml", {}));
+            check(machine->peekPhysical(0xc0000) == 'c' && !machine->getBus()->isRom(0xc0006),
+                  "an explicit video ROM mapping replaces the entire bundled ROM");
+        }
+
+        writeFile(app / "video.toml", "[video]\nadapter = 'ega'\nega_switches = 0b0011\nrom = 'ega.bin'\n");
+        std::string ega_image(0x4000, '\0');
+        ega_image.replace(0x3ffd, 3, "\x20\xaa\x55", 3);
+        writeFile(app / "ega.bin", ega_image);
+        {
+            auto ega = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig(app / "video.toml", {}));
+            auto& card = ega->getBus()->vga();
+            check(card.isEga(), "select EGA with an external ROM");
+            check(!(card.readIO(0x3c2) & 0x10), "apply configured EGA switches");
+            check(ega->peekPhysical(0xc0000) == 0x55 && ega->peekPhysical(0xc0001) == 0xaa &&
+                  ega->peekPhysical(0xc4000) == 0xff, "load a reversed IBM EGA ROM relative to the configuration");
+        }
+        writeFile(app / "video.toml", "[video]\nadapter = 'vga'\nrom = 'vga.bin'\n");
+        std::string vga_image(0x8000, '\0');
+        vga_image.replace(0x2000, 3, "\x55\xaa\x30", 3);
+        writeFile(app / "vga.bin", vga_image);
+        {
+            auto vga = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig(app / "video.toml", {}));
+            check(!vga->getBus()->vga().isEga(), "select VGA");
+            check(vga->peekPhysical(0xc0000) == 0x55 && vga->peekPhysical(0xc0002) == 0x30 &&
+                  vga->peekPhysical(0xc6000) == 0xff, "strip leading padding from the IBM VGA image");
+        }
+        writeFile("bad.toml", "[video]\nadapter = 'unknown'\n");
+        expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "video.adapter");
+        for (const auto* value : {"-1", "16", "true"}) {
+            writeFile("bad.toml", std::string("[video]\nega_switches = ") + value);
+            expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "video.ega_switches");
+        }
 
         writeFile(app / "atce.default.toml", "[storage]\nnvram='shipped.nvr'\n");
         check(loadMachineConfig({}, app).nvram == app / "shipped.nvr", "discover shipped default");
