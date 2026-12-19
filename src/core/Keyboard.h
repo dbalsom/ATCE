@@ -251,7 +251,7 @@ private:
                 break;
             case 0xc0:
                 replies_.push_back(0xa0);
-                // Unlocked, normal operation, CGA.
+                // Unlocked, normal operation, color display.
                 break;
             case 0xd0:
                 // The command has consumed the input byte. Sample OBF before queuing this reply.

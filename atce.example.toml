@@ -13,6 +13,14 @@ path = 'roms/system.bin'
 # even = 'roms/BIOS_5170_20OCT87_U27_AWARD_3.03GS_27256.BIN'
 # odd  = 'roms/BIOS_5170_20OCT87_U47_AWARD_3.03GS_27256.BIN'
 
+[video]
+# Choose 'vga' (default) or 'ega'. VGA includes a built-in BIOS.
+adapter = 'vga'
+# Set rom to override the VGA BIOS or supply an EGA BIOS at C0000h.
+# rom = 'roms/vga.bin'
+# For EGA, 0b1001 selects an enhanced color display with 350-line text.
+# ega_switches = 0b1001
+
 # Use the XTIDE Universal BIOS for the primary IDE controller.
 # Remove this entry to use the system BIOS alone.
 [[rom]]

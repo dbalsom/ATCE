@@ -38,7 +38,7 @@ SDL_AppResult runBenchmark(Machine& machine) {
     const bool reached_bootstrap = machine.breakpointHit();
     const uint64_t cycles = machine.cycleCount();
     const uint64_t instructions = machine.instructionCount();
-    const uint64_t frames = machine.getBus()->cga()->getDebugState().frame_count;
+    const uint64_t frames = machine.getBus()->vga().frameCount();
     const double virtual_seconds = static_cast<double>(cycles) / kCpuHz;
     const double cycles_per_second = elapsed_seconds > 0.0 ? cycles / elapsed_seconds : 0.0;
     const double instructions_per_second = elapsed_seconds > 0.0 ? instructions / elapsed_seconds : 0.0;
@@ -55,7 +55,7 @@ SDL_AppResult runBenchmark(Machine& machine) {
     std::printf("  Instructions/sec:  %.0f (%.3f MIPS)\n", instructions_per_second, instructions_per_second / 1e6);
     std::printf("  Cycles/instruction: %.3f\n", instructions > 0 ? static_cast<double>(cycles) / instructions : 0.0);
     std::printf("  Realtime speed:    %.3fx\n", cycles_per_second / kCpuHz);
-    std::printf("  CGA frames:        %llu\n", static_cast<unsigned long long>(frames));
+    std::printf("  %s frames:        %llu\n", machine.getBus()->vga().name(), static_cast<unsigned long long>(frames));
 
     if (!reached_bootstrap) {
         if (cycles >= max_cycles) {

@@ -86,7 +86,34 @@ settings in BIOS Setup first and use the same `storage.nvram` file.
 
 ## Video
 
-ATCE currently emulates a CGA card.
+ATCE defaults to VGA with the [Plex86/Bochs VGA BIOS for the 80286](firmware/vgabios/README.md) built into the
+executable. You can omit the entire `[video]` section. To use a different VGA BIOS, set `rom` as shown below.
+
+```toml
+[video]
+adapter = 'vga'
+rom = 'roms/vga.bin'
+```
+
+For EGA, supply a matching EGA BIOS.
+
+```toml
+[video]
+adapter = 'ega'
+rom = 'roms/ega.bin'
+ega_switches = 0b1001
+```
+
+`video.rom` maps a user-supplied option ROM at `0xC0000`. It also recognizes the reversed 16 KiB IBM EGA dump and the 32
+KiB IBM VGA dump with 8 KiB of leading zeros. An explicit `[[rom]]` mapping at `0xC0000` also replaces the built-in
+BIOS. Use only one of these two settings.
+
+The four EGA switch bits default to EGA's enhanced color setting. Use `0b1011` for a monochrome display. Clock
+selections 0 through 3 read bits 3 through 0 respectively.
+
+Both adapters have 256 KiB of video memory. VGA adds the programmable DAC, 256-color shift mode, chain four and
+write mode 3. The VRAM Viewer shows planes 0 through 3 in consecutive 64 KiB blocks. The Memory Viewer shows the CPU
+mapping and leaves the read latches untouched.
 
 ## ROMs
 

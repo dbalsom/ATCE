@@ -2,6 +2,7 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #include "Machine.h"
 #include "Disassembler.h"
+#include <algorithm>
 #include <format>
 #include <fstream>
 #include <limits>
@@ -29,12 +30,16 @@ std::vector<uint8_t> readImage(const std::filesystem::path& path, size_t max_byt
 } // namespace
 
 Machine::Machine(CpuSelection, MachineConfig config)
-    : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib) {
+    : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib, config_.video) {
     if (!config_.bios.empty()) {
         bus_.loadBios(readImage(config_.bios, 65536), config_.bios_address);
     } else if (!config_.bios_even.empty()) {
         bus_.memory().loadBiosChips({readImage(config_.bios_even, 32768), readImage(config_.bios_odd, 32768)},
                                     config_.bios_address);
+    }
+    if (!config_.video_rom.empty()) {
+        auto image = readImage(config_.video_rom, 0x10000);
+        bus_.mountRom(Vga::RomBase, bus_.vga().optionRom(image));
     }
     for (const auto& rom : config_.roms) {
         try {
@@ -49,6 +54,11 @@ Machine::Machine(CpuSelection, MachineConfig config)
         } catch (const std::invalid_argument& error) {
             throw std::runtime_error(std::format("[[rom]] at {:#08x}: {}", rom.address, error.what()));
         }
+    }
+    // An explicit video.rom or [[rom]] on either byte lane at C0000h takes precedence.
+    if (!bus_.isRom(Vga::RomBase) && !bus_.isRom(Vga::RomBase + 1)) {
+        const auto rom = bus_.vga().optionRom();
+        if (!rom.empty()) { bus_.mountRom(Vga::RomBase, rom); }
     }
     for (unsigned device = 0; device < config_.device_vhd.size(); ++device) {
         if (!config_.device_vhd[device].empty()) {

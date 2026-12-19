@@ -34,6 +34,7 @@ jobs:
                     build/Release/atce.default.toml
                     build/Release/roms/ide_at.bin
                     build/Release/packaging/xub/
+                    build/Release/firmware/vgabios/
                     build/Release/*.dll
                     build/Release/*.ttf
                     build/Release/*.ogg
@@ -70,6 +71,7 @@ jobs:
                     build/Release/atce.default.toml
                     build/Release/roms/ide_at.bin
                     build/Release/packaging/xub/
+                    build/Release/firmware/vgabios/
                     build/Release/*.so
                     build/Release/*.ttf
                     build/Release/*.ogg

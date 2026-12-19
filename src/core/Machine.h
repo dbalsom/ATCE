@@ -64,7 +64,7 @@ public:
 private:
     MachineConfig config_;
     Bus bus_;
-    marty::mc286::GeneratedCpu cpu_;
+    marty::mc286::CalibratedCpu cpu_;
     marty::mc286::XtceBusHost<Bus> host_{bus_};
     MachineState state_ = MachineState::Stopped;
     std::array<uint16_t, 32> display_registers_{};

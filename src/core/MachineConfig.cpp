@@ -68,9 +68,35 @@ MachineConfig readConfig(const fs::path& file) {
     std::ifstream input(file, std::ios::binary);
     if (!input) { throw std::runtime_error("cannot open configuration file"); }
     const auto root = toml::parse(input);
-    asTable(root, "configuration", {"bios", "rom", "storage", "memory"});
+    asTable(root, "configuration", {"bios", "rom", "storage", "memory", "video"});
+
     MachineConfig config;
     const auto directory = file.parent_path();
+
+    if (const auto* node = root.get("video")) {
+        const auto& table = asTable(*node, "video", {"adapter", "ega_switches", "rom"});
+        config.video_rom = readPath(table, "rom", directory);
+
+        if (const auto* adapter = table.get("adapter")) {
+            const auto name = adapter->value<std::string_view>();
+            if (name == "ega") {
+                config.video.adapter = VideoAdapter::EGA;
+            } else if (name == "vga") {
+                config.video.adapter = VideoAdapter::VGA;
+            } else {
+                throw std::runtime_error("video.adapter must be 'ega' or 'vga'");
+            }
+        }
+
+        if (const auto* switches = table.get("ega_switches")) {
+            const auto* value = switches->as_integer();
+            if (!value || value->get() < 0 || value->get() > 15) {
+                throw std::runtime_error("video.ega_switches must be an integer from 0 to 15");
+            }
+            config.video.ega_switches = static_cast<uint8_t>(value->get());
+        }
+    }
+
     if (const auto* node = root.get("memory")) {
         const auto& table = asTable(*node, "memory", {"conventional_kib", "extended_kib"});
         readRamSize(table, "conventional_kib", Memory::kMaxConventionalKiB, config.conventional_kib);
@@ -82,33 +108,45 @@ MachineConfig readConfig(const fs::path& file) {
         config.bios = readPath(table, "path", directory);
         config.bios_even = readPath(table, "even", directory);
         config.bios_odd = readPath(table, "odd", directory);
+
         if (config.bios_even.empty() != config.bios_odd.empty()) {
             throw std::runtime_error("split BIOS requires both bios.even and bios.odd");
         }
+
         if (!config.bios.empty() && !config.bios_even.empty()) {
             throw std::runtime_error("choose either bios.path or the bios.even and bios.odd pair");
         }
         config.bios_address = readAddress(table);
     }
+
     if (const auto* node = root.get("rom")) {
         const auto* list = node->as_array();
-        if (!list) { throw std::runtime_error("use [[rom]] for each ROM mapping"); }
+        if (!list) {
+            throw std::runtime_error("use [[rom]] for each ROM mapping");
+        }
+
         for (const auto& item : *list) {
             const auto& table = asTable(item, "rom", {"path", "address", "even", "odd"});
             const auto address = readAddress(table);
             auto path = readPath(table, "path", directory);
             auto even = readPath(table, "even", directory);
             auto odd = readPath(table, "odd", directory);
-            if (!address) { throw std::runtime_error("each [[rom]] requires an address"); }
+
+            if (!address) {
+                throw std::runtime_error("each [[rom]] requires an address");
+            }
+
             if (path.empty() && even.empty() && odd.empty()) {
                 throw std::runtime_error("each [[rom]] requires a path, even chip, or odd chip");
             }
+
             if (!path.empty() && (!even.empty() || !odd.empty())) {
                 throw std::runtime_error("choose either rom.path or individual rom.even and rom.odd chips");
             }
             config.roms.push_back({std::move(path), *address, std::move(even), std::move(odd)});
         }
     }
+
     if (const auto* node = root.get("storage")) {
         const auto& table = asTable(*node, "storage", {"floppy0", "nvram", "device0_vhd", "device1_vhd"});
         config.floppy0 = readPath(table, "floppy0", directory);
@@ -116,6 +154,7 @@ MachineConfig readConfig(const fs::path& file) {
         config.device_vhd[0] = readPath(table, "device0_vhd", directory);
         config.device_vhd[1] = readPath(table, "device1_vhd", directory);
     }
+
     return config;
 }
 } // namespace
@@ -132,9 +171,11 @@ MachineConfig loadMachineConfig(const fs::path& file, const fs::path& app_direct
         }
         if (path.empty()) { return {}; }
     }
+
     path = fs::absolute(path);
     const auto name = path.u8string();
     const std::string label(name.begin(), name.end());
+
     try {
         return readConfig(path);
     } catch (const toml::parse_error& error) {

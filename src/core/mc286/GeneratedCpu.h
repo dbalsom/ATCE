@@ -63,6 +63,15 @@ struct HasHaltCallbacks<
     std::void_t<
         decltype(std::declval<Host&>().startHalt(uint32_t{})),
         decltype(std::declval<Host&>().completeHalt())>> : std::true_type {};
+// ATCE always uses the calibrated timings. Keep a separate runtime policy
+// for timing experiments without loading each tuning knob on every PCLK.
+struct CalibratedTiming {
+    inline static constexpr ClockedSchedule sched_{};
+};
+struct RuntimeTiming {
+    ClockedSchedule sched_;
+    RuntimeTiming(ClockedSchedule timing = {}) : sched_(timing) {}
+};
 } // namespace detail
 
 // Host bus interface expected by GeneratedCpu:
@@ -75,7 +84,8 @@ struct HasHaltCallbacks<
 //   startHalt(address), completeHalt()
 // Addresses are 24-bit; the motherboard owns A20 gating and device mapping.
 // Each clock() / clockFast() call advances one calibrated 80286 PCLK.
-class GeneratedCpu {
+template<class Timing> class ClockedCpu : private Timing {
+    using Timing::sched_;
 public:
     enum class RunResult { Ok, Halt, BreakpointHit };
     enum class BusPhase { Idle, Address, Wait, Complete };
@@ -89,14 +99,14 @@ public:
         bool halt = false;
     };
 
-    explicit GeneratedCpu(bool collectCoverage = false, ClockedSchedule schedule = {})
-        : sched_(schedule), unit_(memory_, executionModel(collectCoverage)) {
+    explicit ClockedCpu(bool collectCoverage = false, Timing timing = {})
+        : Timing(timing), unit_(memory_, executionModel(collectCoverage)) {
         reset();
     }
-    GeneratedCpu(const GeneratedCpu&) = delete;
-    GeneratedCpu& operator=(const GeneratedCpu&) = delete;
-    GeneratedCpu(GeneratedCpu&&) = delete;
-    GeneratedCpu& operator=(GeneratedCpu&&) = delete;
+    ClockedCpu(const ClockedCpu&) = delete;
+    ClockedCpu& operator=(const ClockedCpu&) = delete;
+    ClockedCpu(ClockedCpu&&) = delete;
+    ClockedCpu& operator=(ClockedCpu&&) = delete;
 
     static State resetState() {
         State s;
@@ -207,10 +217,11 @@ public:
         redirectedOwnerPending_ = false;
 
         if (sched_.sharedPreparation) {
-            if (auto addr = tryCodeAddress(unit_.biu().fetchOffsetLinear())) {
+            uint32_t addr;
+            if (codeLanes(unit_.biu().fetchOffsetLinear(), addr)) {
                 preparation_ = Preparation{
                     true, 0, unit_.biu().fetchGeneration(),
-                    unit_.biu().fetchOffset(), 0, *addr
+                    unit_.biu().fetchOffset(), 0, addr
                 };
             }
         }
@@ -353,17 +364,21 @@ private:
             haltAt_.reset();
         }
 
-        const auto reply = fetch_;
-        const auto dataReply = dataPhysicalTransfer_;
-        const auto serviceReply = servicePhysicalTransfer_;
+        // Transfer slots remain live through reply publication. A new Ts can
+        // only start in the branch where no previous transfer is in flight.
+        const auto& reply = fetch_;
+        const auto& dataReply = dataPhysicalTransfer_;
+        const auto& serviceReply = servicePhysicalTransfer_;
         const bool wasHaltPhysicalTransfer = haltPhysicalTransfer_;
+        const bool busIdle = !reply && !dataReply && !serviceReply && !wasHaltPhysicalTransfer;
         const bool finalData = dataReply && (dataReply->completed + dataReply->lanes == dataReply->bytes);
 
         bool completedFetch = false;
         bool completedData = false;
         bool completedService = false;
 
-        if (sched_.sharedPreparation && !haltedOnBus_) {
+        if (sched_.sharedPreparation && !haltedOnBus_ &&
+            (!preparation_ || sched_.prepareData || !sched_.drainPreparedCode || unit_.halted())) {
             prepareBus();
         }
 
@@ -526,12 +541,16 @@ private:
             }
         }
 
-        if (sched_.sharedPreparation && !haltedOnBus_) {
+        // With late replies, the BIU can only change during arbitration
+        // when a new transfer starts and services the prepared request.
+        if (sched_.sharedPreparation && !haltedOnBus_ &&
+            (sched_.prepareData || sched_.replyBeforeIu || sched_.dataReplyBeforeEu ||
+             (busIdle && !preparation_ && (fetch_ || dataPhysicalTransfer_ || servicePhysicalTransfer_)))) {
             prepareBus();
         }
 
         // 2. Internal bus transfer acceptance
-        if (sched_.acceptanceDelay) {
+        if (sched_.acceptanceDelay && !memory_.busTransfers().empty()) {
             for (const auto& transfer : memory_.busTransfers()) {
                 if (!transfer.accepted) {
                     for (unsigned i = 0; i < reqPhaseCount_; ++i) {
@@ -823,6 +842,18 @@ private:
         }
 
         // 6. Register newly queued EU bus requests in fixed-size inline phase buffer
+        if (reqPhaseCount_ || !memory_.busTransfers().empty() || !memory_.requests.empty()) {
+            updateRequests();
+        }
+
+        intrPipe_ = uint8_t((intrPipe_ << 1) | (curIntr ? 1u : 0u));
+        nmiPipe_ = uint8_t((nmiPipe_ << 1) | (curNmi ? 1u : 0u));
+        host.setPassiveOrHalt(!fetch_ && !dataPhysicalTransfer_ && !servicePhysicalTransfer_ && !haltPhysicalTransfer_);
+        host.tick();
+        ++cycles_;
+    }
+
+    void updateRequests() {
         const auto& transfers = memory_.busTransfers();
         while (reqPhaseCount_ > 0 && (transfers.empty() || reqPhases_[0].serial < transfers.front().serial)) {
             for (unsigned i = 1; i < reqPhaseCount_; ++i) {
@@ -873,21 +904,16 @@ private:
         if (reqPhaseCount_ > 0) {
             dataReadyAt_ = reqPhases_[0].eligibleAt;
         }
-
-        intrPipe_ = uint8_t((intrPipe_ << 1) | (curIntr ? 1u : 0u));
-        nmiPipe_ = uint8_t((nmiPipe_ << 1) | (curNmi ? 1u : 0u));
-        host.setPassiveOrHalt(!fetch_ && !dataPhysicalTransfer_ && !servicePhysicalTransfer_ && !haltPhysicalTransfer_);
-        host.tick();
-        ++cycles_;
     }
 
-    std::optional<uint32_t> tryCodeAddress(uint32_t offsetLinear) const {
+    // Revalidate the live CS cache at launch. A prepared fetch can outlive
+    // a change to the hidden segment state or the sequential fetch limit.
+    unsigned codeLanes(uint32_t offset, uint32_t& address) const {
         const auto& cache = state().segmentCaches[1];
-        const auto limit = state().codeTransferMetadata ? state().codeTransferMetadata : cache.limit;
-
-        if (!cache.baseKnown() || !limit || offsetLinear > *limit) { return std::nullopt; }
-
-        return (*cache.base + uint16_t(offsetLinear)) & 0xFFFFFFu;
+        const auto& limit = state().codeTransferMetadata ? state().codeTransferMetadata : cache.limit;
+        if (!cache.baseKnown() || !limit || offset > *limit) { return 0; }
+        address = (*cache.base + offset) & 0xFFFFFFu;
+        return (address & 1u) || offset == *limit ? 1u : 2u;
     }
 
     unsigned codeAvailable() const {
@@ -1039,17 +1065,8 @@ private:
             address = *prepared->address;
             width = (address & 1u) ? 1u : 2u;
         } else {
-            const uint32_t offsetLinear = unit_.biu().fetchOffsetLinear();
-            const auto& cache = state().segmentCaches[1];
-            const auto limit = state().codeTransferMetadata ? state().codeTransferMetadata : cache.limit;
-
-            if (!cache.baseKnown() || !limit || offsetLinear > *limit) { return false; }
-
-            const uint16_t offset = uint16_t(offsetLinear);
-            address = (*cache.base + offset) & 0xFFFFFFu;
-            width = ((address & 1u) || offset == *limit || offset == 0xFFFFu) ? 1u : 2u;
-
-            if (codeAvailable() < width) { return false; }
+            width = codeLanes(unit_.biu().fetchOffsetLinear(), address);
+            if (!width || codeAvailable() < width) { return false; }
         }
 
         const auto request = stale ? std::optional<PrefetchRequest>{} : unit_.requestCode(width);
@@ -1173,42 +1190,33 @@ private:
 
         if (preparation_) { return; }
 
-        const uint32_t nextLinear = biu.pendingPrefetch()
-            ? (uint32_t(biu.pendingPrefetch()->offset) + biu.pendingPrefetch()->count)
-            : biu.fetchOffsetLinear();
-        const auto nextAddr = tryCodeAddress(nextLinear);
-        unsigned width = 2u;
-
-        if (nextAddr) {
-            const auto& cache = state().segmentCaches[1];
-            const auto limit = state().codeTransferMetadata ? state().codeTransferMetadata : cache.limit;
-            const uint16_t off16 = uint16_t(nextLinear);
-            width = ((*nextAddr & 1u) || (limit && off16 == *limit) || off16 == 0xFFFFu) ? 1u : 2u;
-        }
-
         const bool explicitAddr = preparedRedirectGen_ == curGen;
-        const bool codeEligible = nextAddr.has_value() && !unit_.halted() &&
-            (!(decoderHeld_ && owner_ == Owner::Data) || explicitAddr || redirectedOwnerPending_) &&
-            !(dataPhysicalTransfer_ && dataPhysicalTransfer_->write && !explicitAddr && !redirectedOwnerPending_) &&
-            !(sched_.haltStopsPreparation && haltAt_) && codeAvailable() >= width;
+        const bool dataPriority = dataEligible && (offset || sched_.pendingDataPriority || !sched_.prefetchBeforeData);
+        const bool blocked = !explicitAddr && !redirectedOwnerPending_ &&
+            ((decoderHeld_ && owner_ == Owner::Data) || (dataPhysicalTransfer_ && dataPhysicalTransfer_->write));
 
-        if (dataEligible && (offset || sched_.pendingDataPriority || !sched_.prefetchBeforeData || !codeEligible)) {
-            preparation_ = Preparation{false, cycles_ + sched_.preparationClocks, transfers.front().serial, offset, 0, std::nullopt};
-        } else if (codeEligible) {
-            preparation_ = Preparation{
-                true,
-                std::max(redirectReadyAt_, cycles_ + (explicitAddr ? 0u : sched_.preparationClocks)),
-                curGen,
-                uint16_t(nextLinear),
-                0,
-                *nextAddr
-            };
+        if (!dataPriority && !blocked && !unit_.halted() && !(sched_.haltStopsPreparation && haltAt_)) {
+            const unsigned available = codeAvailable();
+            if (available) {
+                const auto& pending = biu.pendingPrefetch();
+                const uint32_t next = pending ? uint32_t(pending->offset) + pending->count : biu.fetchOffsetLinear();
+                uint32_t address;
+                const unsigned width = codeLanes(next, address);
+                if (width && available >= width) {
+                    preparation_ = Preparation{true,
+                        std::max(redirectReadyAt_, cycles_ + (explicitAddr ? 0u : sched_.preparationClocks)),
+                        curGen, next, cycles_, address};
+                    return;
+                }
+            }
         }
 
-        if (preparation_) { preparation_->startedAt = cycles_; }
+        if (dataEligible) {
+            preparation_ = Preparation{false, cycles_ + sched_.preparationClocks, transfers.front().serial,
+                                       offset, cycles_, std::nullopt};
+        }
     }
 
-    ClockedSchedule sched_;
     Memory memory_;
     ExecutionUnit unit_;
     std::optional<Fetch> fetch_;
@@ -1245,5 +1253,8 @@ private:
     bool eventIssueWait_ = false, redirectedOwnerPending_ = false;
     std::optional<std::pair<uint16_t, uint16_t>> breakpoint_;
 };
+
+using GeneratedCpu = ClockedCpu<detail::RuntimeTiming>;
+using CalibratedCpu = ClockedCpu<detail::CalibratedTiming>;
 
 } // namespace marty::mc286

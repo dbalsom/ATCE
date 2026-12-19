@@ -2,6 +2,7 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <format>
 #include <functional>
@@ -22,13 +23,3 @@ inline std::string decimal(int n, int w = 0) {
 }
 
 using PcSpeakerCallback = std::function<void(uint64_t tick, bool state, bool enabled)>;
-
-struct DisplayAperture
-{
-    uint32_t fw; // Field width
-    uint32_t fh; // Field height
-    uint32_t w; // Aperture width
-    uint32_t h; // Aperture height
-    uint32_t x; // Aperture x-offset
-    uint32_t y; // Aperture y-offset
-};

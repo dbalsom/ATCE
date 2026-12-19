@@ -38,10 +38,8 @@ For the four-chip set, concatenate U17 followed by U27 for the even file and U37
 The default `[[rom]]` entry loads `ide_at.bin` at `0xC8000`. Change its path or address to use a different
 controller ROM. See the [XUB configuration and rebuild instructions](../packaging/xub/README.md).
 
-## 5788005.u33
+## VGA BIOS
 
-This binary represents the character ROM from the IBM CGA card.
-Legal precedent in the United States has determined that IBM's character ROMs are not subject to copyright protection.
-
-https://cdn.loc.gov/copyright/history/mls/ML-393.pdf
-
+ATCE embeds `VGABIOS-lgpl-latest.at.bin` at build time. The default VGA configuration maps it at `0xC0000..0xC7FFF`,
+just below the IDE option ROM. See
+the [firmware source, license and build instructions](../firmware/vgabios/README.md).
