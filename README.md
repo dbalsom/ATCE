@@ -101,6 +101,14 @@ Use `'none'` to disable a drive.
 | `'720k'`  | 3 1/2-inch DD     | 720 KB                          |
 | `'1.44m'` | 3 1/2-inch HD     | 720 KB or 1.44 MB               |
 
+Drag a single floppy image over ATCE and release it on the highlighted drive.
+On systems without drag position events, select the drive after dropping the file.
+An incompatible image leaves the existing disk mounted.
+
+Use **Media → Drive A** or **Drive B** to load, eject or change write protection. Images are mounted
+write-protected by default. If you allow writes, changes stay in emulated memory until ejection or exit.
+The original image file is unchanged.
+
 ## Video
 
 ATCE defaults to VGA with the [Plex86/Bochs VGA BIOS for the 80286](firmware/vgabios/README.md) built into the

@@ -13,6 +13,12 @@ add_executable(machine_config_tests MachineConfigTests.cpp)
 target_link_libraries(machine_config_tests PRIVATE xtce_core)
 add_test(NAME machine_config COMMAND machine_config_tests)
 
+add_executable(floppy_drop_tests FloppyDropTests.cpp ../src/gui/FloppyDrop.cpp)
+target_include_directories(floppy_drop_tests PRIVATE .. "${CMAKE_BINARY_DIR}/src/gui")
+target_compile_features(floppy_drop_tests PRIVATE cxx_std_20)
+target_link_libraries(floppy_drop_tests PRIVATE imgui)
+add_test(NAME floppy_drop COMMAND floppy_drop_tests)
+
 add_executable(ide_tests IdeTests.cpp)
 target_link_libraries(ide_tests PRIVATE xtce_core)
 add_test(NAME ide COMMAND ide_tests "${PROJECT_SOURCE_DIR}/atce.default.toml")

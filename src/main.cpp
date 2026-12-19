@@ -6,10 +6,13 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -45,6 +48,7 @@
 #include "gui/DebuggerWindow.h"
 #include "gui/DisassemblyWindow.h"
 #include "gui/DisplayDebugWindow.h"
+#include "gui/FloppyDrop.h"
 #include "gui/DmacStatusWindow.h"
 #include "gui/MemoryViewerWindow.h"
 #include "gui/PicStatusWindow.h"
@@ -160,12 +164,12 @@ struct AppContext
 
     // File dialog pending result handling
     std::mutex file_dialog_mutex;
-    SDL_DialogFileFilter* pending_filters{nullptr}; // owned until dialog callback
-    std::string pending_disk_path;
-    bool pending_disk_load_flag{false};
+    std::optional<uint8_t> dialog_drive;
+    std::optional<FloppyMount> dialog_result;
     std::string pending_disk_error;
     std::string disk_load_error;
-    std::string floppy0_filename;
+    std::array<std::string, 2> floppy_filenames;
+    FloppyDrop floppy_drop;
 
     void resetUtilization() {
         utilization_counter_ticks = 0;
@@ -327,38 +331,20 @@ struct AppContext
     }
 };
 
-// Return an error description, leaving the mounted disk alone if reading fails.
-static std::string loadFloppyImage(AppContext& app, const std::string& path) {
+static std::string floppyFilename(const std::filesystem::path& path) {
+    const auto name = path.filename().u8string();
+    return {name.begin(), name.end()};
+}
+
+static void loadFloppyImage(AppContext& app, const FloppyMount& mount, std::string& error) {
     try {
-        const std::filesystem::path image_path(std::u8string(path.begin(), path.end()));
-        const auto filename_utf8 = image_path.filename().u8string();
-        std::string filename(filename_utf8.begin(), filename_utf8.end());
-        std::ifstream in(image_path, std::ios::binary | std::ios::ate);
-        if (!in) {
-            return "The file could not be opened.";
-        }
-        const auto size = in.tellg();
-        if (size < 0) {
-            return "The file size could not be read.";
-        }
-        if (size == 0) {
-            return "The image is empty.";
-        }
-        std::vector<uint8_t> data(static_cast<size_t>(size));
-        in.seekg(0);
-        if (!in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
-            return "The image could not be read completely.";
-        }
-        auto* bus = app.machine->getBus();
-        if (!bus || !bus->fdc() || !bus->fdc()->loadDisk(0, data, true)) {
-            return "The image could not be mounted in drive A:.";
-        }
-        app.floppy0_filename.swap(filename);
-        SDL_Log("Loaded floppy image '%s' into FDC drive 0 (%zu bytes)", path.c_str(), data.size());
-        return {};
-    }
-    catch (const std::exception& e) {
-        return std::string("Unable to load the image: ") + e.what();
+        const auto path = pathFromUtf8(mount.path);
+        auto filename = floppyFilename(path);
+        app.machine->mountFloppy(mount.drive, path);
+        app.floppy_filenames[mount.drive].swap(filename);
+        SDL_Log("Loaded floppy image '%s' into drive %c:", mount.path.c_str(), 'A' + mount.drive);
+    } catch (const std::exception& e) {
+        error = e.what();
     }
 }
 
@@ -587,8 +573,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ctx->mixer = mixer;
     ctx->pc_speaker_stream = stream;
     ctx->machine = std::move(startup_machine);
-    const auto filename = machine->configuration().floppy[0].filename().u8string();
-    ctx->floppy0_filename.assign(filename.begin(), filename.end());
+    const auto& settings = machine->configuration();
+    for (size_t i = 0; i < settings.floppy.size(); ++i) {
+        ctx->floppy_filenames[i] = floppyFilename(settings.floppy[i]);
+    }
+    ctx->floppy_drop.init(renderer, settings.floppy_types);
 
     // Initialize Blip_Buffer
     ctx->blip_buf.sample_rate(AUDIO_SAMPLE_RATE);
@@ -668,6 +657,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
 // ReSharper disable once CppParameterMayBeConstPtrOrRef
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) { // NOLINT(readability-non-const-parameter)
     auto* app = static_cast<AppContext*>(appstate);
+
+    if (event->type >= SDL_EVENT_DROP_FIRST && event->type <= SDL_EVENT_DROP_LAST) {
+        app->floppy_drop.handle(event->drop);
+        return SDL_APP_CONTINUE;
+    }
 
     // Let ImGui process the event first
     ImGui_ImplSDL3_ProcessEvent(event);
@@ -778,23 +772,18 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     ImGui::NewFrame();
 
     // Copy the dialog result before doing file I/O or calling ImGui on the main thread.
-    std::string disk_path;
+    std::optional<FloppyMount> picked;
     std::string disk_error;
     bool file_dialog_open;
     {
         std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
-        if (app->pending_disk_load_flag) {
-            disk_path.swap(app->pending_disk_path);
-            app->pending_disk_load_flag = false;
-        }
+        picked = std::exchange(app->dialog_result, std::nullopt);
         disk_error.swap(app->pending_disk_error);
-        file_dialog_open = app->pending_filters != nullptr;
+        file_dialog_open = app->dialog_drive.has_value();
     }
-    if (!disk_path.empty()) {
-        if (const auto error = loadFloppyImage(*app, disk_path); !error.empty()) {
-            disk_error = disk_path + "\n\n" + error;
-        }
-    }
+    if (picked) { loadFloppyImage(*app, *picked, disk_error); }
+    const auto dropped = app->floppy_drop.draw(disk_error);
+    if (dropped) { loadFloppyImage(*app, *dropped, disk_error); }
     if (!disk_error.empty()) {
         app->disk_load_error.swap(disk_error);
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Floppy load failed: %s", app->disk_load_error.c_str());
@@ -845,37 +834,30 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         }
 
         if (ImGui::BeginMenu("Media")) {
-            if (ImGui::MenuItem("Load floppy image...", nullptr, false, !file_dialog_open)) {
-                // Allocate filters on the heap; they must remain valid until the callback runs.
-                auto filters = new SDL_DialogFileFilter[1];
-                filters[0].name = "IMG files";
-                filters[0].pattern = "img;ima;dsk;bin";
-
-                // Store pointer so callback can free it
-                {
-                    std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
-                    app->pending_filters = filters;
-                }
-
-                // Launch asynchronous native open-file dialog. allow_many=false
-                SDL_ShowOpenFileDialog(FileDialogCallback, app, app->window, filters, 1, nullptr, false);
-            }
-            auto* fdc = app->machine->getBus()->fdc();
-            if (fdc->hasDisk(0) && !app->floppy0_filename.empty()) {
+            auto* fdc = bus->fdc();
+            for (uint8_t i = 0; i < app->floppy_filenames.size(); ++i) {
+                const auto type = fdc->driveType(i);
+                const auto label = std::format("Drive {}:  {}", char('A' + i), floppyDriveLabel(type));
+                if (!ImGui::BeginMenu(label.c_str(), type != FloppyDriveType::None)) { continue; }
+                const bool mounted = fdc->hasDisk(i);
+                ImGui::TextDisabled("%s", mounted ? app->floppy_filenames[i].c_str() : "Empty");
                 ImGui::Separator();
-                const auto label = app->floppy0_filename + "###floppy0";
-                if (ImGui::BeginMenu(label.c_str())) {
-                    if (ImGui::MenuItem("Eject")) {
-                        if (fdc->ejectDisk(0)) {
-                            app->floppy0_filename.clear();
-                        }
+                if (ImGui::MenuItem("Load floppy image...", nullptr, false, !file_dialog_open)) {
+                    static const SDL_DialogFileFilter filter{"Raw floppy images", "img;ima;dsk;bin"};
+                    {
+                        std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
+                        app->dialog_drive = i;
                     }
-                    bool write_protected = fdc->isWriteProtected(0);
-                    if (ImGui::MenuItem("Write protected", nullptr, &write_protected, fdc->hasDisk(0))) {
-                        fdc->setWriteProtected(0, write_protected);
-                    }
-                    ImGui::EndMenu();
+                    SDL_ShowOpenFileDialog(FileDialogCallback, app, app->window, &filter, 1, nullptr, false);
                 }
+                if (ImGui::MenuItem("Eject", nullptr, false, mounted) && fdc->ejectDisk(i)) {
+                    app->floppy_filenames[i].clear();
+                }
+                bool write_protected = fdc->isWriteProtected(i);
+                if (ImGui::MenuItem("Write protected", nullptr, &write_protected, fdc->hasDisk(i))) {
+                    fdc->setWriteProtected(i, write_protected);
+                }
+                ImGui::EndMenu();
             }
             ImGui::EndMenu();
         }
@@ -1095,15 +1077,8 @@ static void FileDialogCallback(void* userdata, const char* const* filelist, int 
     if (!filelist) {
         app->pending_disk_error = std::string("The file picker could not be opened.\n\n") + SDL_GetError();
     }
-    else if (filelist[0]) {
-        // Store the first selected path for processing on the main thread
-        app->pending_disk_path = filelist[0];
-        app->pending_disk_load_flag = true;
+    else if (filelist[0] && app->dialog_drive) {
+        app->dialog_result = FloppyMount{*app->dialog_drive, filelist[0]};
     }
-
-    // Free any filters array we allocated earlier and stored in the context
-    if (app->pending_filters) {
-        delete[] app->pending_filters;
-        app->pending_filters = nullptr;
-    }
+    app->dialog_drive.reset();
 }
