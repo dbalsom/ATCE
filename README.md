@@ -30,6 +30,8 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+Configure with `-DATCE_PROFILE_CORE=OFF` to skip PGO training during development.
+
 ## Run
 
 Launch `build/Release/atce` (`atce.exe` on Windows).
