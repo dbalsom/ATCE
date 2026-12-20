@@ -77,6 +77,15 @@ static void nativeMemory() {
 
     const auto last_rom_byte = bus.peek(0xffffff);
 
+    // An odd ROM byte in an otherwise ordinary RAM page shadows just D15..8.
+    bus.memory().mountRom(0x20001, std::array<uint8_t, 1>{0xab});
+    bus.startAccess(0x20000, BusStatus::MemoryWrite, 2);
+    bus.driveWriteData(0x1234);
+    bus.writeTransfer(0x20000, 0x1234, 2, BusStatus::MemoryWrite);
+    bus.startAccess(0x20000, BusStatus::InstructionFetch, 2);
+    require(bus.readTransfer(0x20000, 2, BusStatus::InstructionFetch) == 0xab34 &&
+            bus.memory().readRam(0x20001) == 0, "partial ROM overlay prevents direct word access on either lane");
+
     splitWord(bus, 0x101, 0x6e2f);
     require(bus.peek(0x101) == 0x2f && bus.peek(0x102) == 0x6e, "unaligned word across two RAM rows");
 

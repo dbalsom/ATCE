@@ -268,18 +268,6 @@ public:
         //     _lastIRQ6 = false;
         // }
 
-
-        // Set to false to implement 5160s without the U90 fix and 5150s
-        // without the U101 fix as described in
-        // http://www.vcfed.org/forum/showthread.php?29211-Purpose-of-U90-in-XT-second-revision-board
-        bool hasDMACFix = true;
-
-        if (bus_status_ != BusStatus::IoWrite || decodeIoPort(address_) != 0x00 || !hasDMACFix) {
-            last_non_dma_ready_ = nonDMAReady();
-        }
-        // if (_previousLock && !_lock)
-        //     _previousLock = false;
-        //_previousLock = _lock;
         updateDmaCascade();
         switch (dma_state_) {
             case sIdle:
@@ -290,15 +278,19 @@ public:
             case sDREQ:
                 dma_state_ = sHRQ; //(_passiveOrHalt && !_previousLock) ? sHRQ : sHoldWait;
                 break;
-            case sHRQ:
-                //_dmaState = _lastNonDMAReady ? sAEN : sPreAEN;
-                if ((passive_or_halt_ || previous_passive_or_halt_) && !lock_ && last_non_dma_ready_ &&
+            case sHRQ: {
+                // A write to DMA port 00h samples the previous clock's READY
+                // (the U90/U101 fix). Only the HOLD grant needs this sample.
+                const bool use_previous_ready = bus_status_ == BusStatus::IoWrite && decodeIoPort(address_) == 0x00;
+                const bool ready = use_previous_ready ? last_non_dma_ready_ : nonDMAReady();
+                if ((passive_or_halt_ || previous_passive_or_halt_) && !lock_ && ready &&
                     dataConversionReady()) {
                     servicing_refresh_ = refresh_pending_;
                     refresh_pending_ = false;
                     dma_state_ = (servicing_refresh_ || acknowledgeDma()) ? sAEN : sIdle;
                 }
                 break;
+            }
             // case sHoldWait:
             //     if (_passiveOrHalt && !_previousLock)
             //         _dmaState = _lastNonDMAReady ? sAEN : sPreAEN;
@@ -352,7 +344,10 @@ public:
         }
         previous_passive_or_halt_ = passive_or_halt_;
 
-        last_non_dma_ready_ = nonDMAReady();
+        // Capture READY before advancing the bus phase, for the next HOLD decision.
+        if (dma_state_ == sHRQ) {
+            last_non_dma_ready_ = nonDMAReady();
+        }
         if (conversion_phase_ == ConversionPhase::Idle || (!getAEN() && dmaReady())) {
             ++cycle_;
             tickDataConverter();
@@ -371,12 +366,14 @@ public:
         assert(width == 1 || width == 2);
         address &= cpu_address_mask_;
         assert(address == data_bus_.address);
-        if (width == 2 && needsDataConversion(address, operation)) {
-            assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
+        if (conversion_phase_ != ConversionPhase::Idle) {
+            assert(width == 2 && conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
             data_bus_.drive(conversion_read_data_);
         } else if (operation == BusStatus::IoRead) {
             assert(address == address_ && operation == bus_status_);
             data_bus_.drive(width == 2 ? ide_.readData() : read());
+        } else if (memory_.directRam(address)) {
+            data_bus_.drive(width == 2 ? memory_.readRamWord(address) : memory_.readRam(address));
         } else {
             data_bus_.data = 0;
             if (data_bus_.lowEnabled()) { data_bus_.data = readMemoryByte(address); }
@@ -388,8 +385,8 @@ public:
     void writeTransfer(uint32_t address, uint16_t value, unsigned width, BusStatus operation) {
         address &= cpu_address_mask_;
         assert(address == data_bus_.address);
-        if (width == 2 && needsDataConversion(address, operation)) {
-            assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
+        if (conversion_phase_ != ConversionPhase::Idle) {
+            assert(width == 2 && conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
             assert(conversion_write_valid_ && value == conversion_write_data_);
             return;
         }
@@ -401,6 +398,9 @@ public:
             } else {
                 write(uint8_t(data_bus_.value()));
             }
+        } else if (memory_.directRam(address)) {
+            if (width == 2) { memory_.writeRamWord(address, value); }
+            else { memory_.writeRam(address, uint8_t(value)); }
         } else {
             if (data_bus_.lowEnabled()) { writeMemoryByte(address, uint8_t(data_bus_.data)); }
             if (data_bus_.highEnabled()) { writeMemoryByte(address | 1u, uint8_t(data_bus_.data >> 8)); }

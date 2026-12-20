@@ -27,6 +27,18 @@ public:
         return a < conventional_bytes_ || (a >= kExtendedBase && a < extended_end_);
     }
 
+    // True only for complete 64 KiB ranges of RAM with no ROM on either lane.
+    [[nodiscard]] bool directRam(uint32_t a) const { return a < kAddressSpace && direct_ram_[a >> 16]; }
+
+    uint16_t readRamWord(uint32_t even) const {
+        return uint16_t(ram_[0][even >> 1] | (ram_[1][even >> 1] << 8));
+    }
+
+    void writeRamWord(uint32_t even, uint16_t value) {
+        ram_[0][even >> 1] = uint8_t(value);
+        ram_[1][even >> 1] = uint8_t(value >> 8);
+    }
+
     uint8_t readRam(const uint32_t a) const {
         return ram_[a & 1][a >> 1];
     }
@@ -65,6 +77,8 @@ private:
     const uint32_t extended_end_;
     Chips ram_;
     RomBanks roms_;
+    std::array<bool, kAddressSpace / 65536> direct_ram_{};
+    void updateDirectRam();
     std::optional<uint32_t> bios_crc32_;
 
     const RomMapping* findRom(const uint32_t address) const {
