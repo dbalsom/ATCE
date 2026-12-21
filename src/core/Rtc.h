@@ -52,6 +52,7 @@ private:
     static constexpr unsigned kMonth = 0x08;
     static constexpr unsigned kYear = 0x09;
     static constexpr unsigned kA = 0x0a, kB = 0x0b, kC = 0x0c, kD = 0x0d;
+    static constexpr unsigned kShutdownStatus = 0x0f;
     static constexpr unsigned kBiosCentury = 0x32;
 
     // RTC register masks and field values.

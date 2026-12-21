@@ -7,7 +7,7 @@
 #include "MachineConfig.h"
 #include "mc286/XtceAdapter.h"
 
-enum class MachineState { Running, Stopped, BreakpointHit, OffRails, Shutdown, CpuError };
+enum class MachineState { Running, Stopped, BreakpointHit, OffRails, CpuError };
 
 class Machine {
 public:

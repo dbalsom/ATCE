@@ -105,7 +105,10 @@ void Machine::resetMachine() {
 }
 
 void Machine::run() {
-    if (state_ == MachineState::CpuError || state_ == MachineState::Shutdown) { return; }
+    if (state_ == MachineState::CpuError) {
+        return;
+    }
+
     if (cpu_.breakpointHit()) {
         cpu_.clearBreakpoint();
         rearm_breakpoint_ = breakpoint_.has_value();
@@ -127,12 +130,16 @@ void Machine::clearBreakpoint() {
 
 std::string Machine::getStateString() const {
     switch (state_) {
-        case MachineState::Running: return "Running";
-        case MachineState::Stopped: return "Stopped";
-        case MachineState::BreakpointHit: return "Breakpoint hit";
-        case MachineState::OffRails: return "Off rails";
-        case MachineState::Shutdown: return "286 shutdown";
-        case MachineState::CpuError: return error_;
+        case MachineState::Running:
+            return "Running";
+        case MachineState::Stopped:
+            return "Stopped";
+        case MachineState::BreakpointHit:
+            return "Breakpoint hit";
+        case MachineState::OffRails:
+            return "Off rails";
+        case MachineState::CpuError:
+            return error_;
     }
     return {};
 }
@@ -226,8 +233,11 @@ bool Machine::tick() {
         return true;
     }
 
-    if (cpu_.breakpointHit()) { state_ = MachineState::BreakpointHit; return false; }
-    if (cpu_.shutdown()) { state_ = MachineState::Shutdown; return false; }
+    if (cpu_.breakpointHit()) {
+        state_ = MachineState::BreakpointHit;
+        return false;
+    }
+
     if (before_issue && (cpu_.executionUnit().executing() || instructionCount() != retired)) {
         if (rearm_breakpoint_) {
             cpu_.setBreakpoint(breakpoint_->first, breakpoint_->second);
@@ -246,8 +256,15 @@ void Machine::run_for(uint64_t at_crystal_ticks) {
 }
 
 void Machine::runCycles(uint64_t cycles) {
-    if (state_ == MachineState::Shutdown || state_ == MachineState::CpuError) { return; }
-    for (uint64_t i = 0; i < cycles; ++i) { if (!tick()) { break; } }
+    if (state_ == MachineState::CpuError) {
+        return;
+    }
+
+    for (uint64_t i = 0; i < cycles; ++i) {
+        if (!tick()) {
+            break;
+        }
+    }
 }
 
 uint64_t Machine::stepInstruction() {

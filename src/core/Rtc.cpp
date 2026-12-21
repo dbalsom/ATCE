@@ -171,7 +171,7 @@ uint8_t RTC::read() {
     return bytes_[index_];
 }
 
-// Apply the selected register's write rules and save changed bytes if a backing file is attached.
+// Apply the selected register's write rules.
 void RTC::write(uint8_t value) {
     if (index_ == kC || index_ == kD) {
         return;
@@ -190,7 +190,13 @@ void RTC::write(uint8_t value) {
     if (bytes_[index_] != value) {
         bytes_[index_] = value;
         dirty_ = true;
-        save();
+
+        // DOS extenders and the BIOS exchange this byte on every return to
+        // real mode. CPU reset leaves the RTC live, so the next regular save
+        // or clean exit can persist it without file I/O on each mode switch.
+        if (index_ != kShutdownStatus) {
+            save();
+        }
     }
 }
 

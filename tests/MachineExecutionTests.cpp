@@ -159,6 +159,58 @@ static void testVgaBios() {
           "VGA planar XOR preserves neighboring pixels");
 }
 
+static void testShutdownReset() {
+    Machine machine;
+    auto& bus = *machine.getBus();
+
+    constexpr uint8_t reset[16] = {0xea, 0, 0x10, 0, 0}; // JMP 0000:1000
+    bus.loadBios(reset);
+
+    const auto install = [&](unsigned address, const auto& bytes) {
+        for (uint8_t byte : bytes) {
+            bus.writeMemoryByte(address++, byte);
+        }
+    };
+
+    constexpr uint8_t tables[] = {
+        0, 0, 0, 0, 0, 0,       // Empty IDT
+        15, 0, 0, 3, 0, 0,      // GDT at 0300h
+    };
+    constexpr uint8_t code[] = {0xff, 0xff, 0, 0, 0, 0x9b, 0, 0};
+    constexpr uint8_t program[] = {
+        0xbc, 0, 8,                // MOV SP,0800h
+        0x0f, 1, 0x16, 6, 2,      // LGDT [0206h]
+        0x0f, 1, 0x1e, 0, 2,      // LIDT [0200h]
+        0xb8, 1, 0,                // MOV AX,1
+        0x0f, 1, 0xf0,             // LMSW AX
+        0xea, 0x18, 0x10, 8, 0,    // JMP 0008:1018
+        0xcc,                      // INT 3 with no IDT forces a triple fault
+    };
+
+    install(0x200, tables);
+    install(0x308, code);
+    install(0x1000, program);
+
+    bus.rtc().select(0x0f);
+    bus.rtc().write(9);
+    bus.writeMemoryByte(0x467, 0xde);
+
+    machine.setBreakpoint(8, 0x1018);
+    machine.run();
+    machine.runCycles(2000);
+    check(machine.breakpointHit() && (machine.cpuState().regs[23].value() & 1), "entered protected mode");
+
+    const auto cycles = machine.cycleCount();
+    machine.setBreakpoint(0xf000, 0xfff0);
+    machine.run();
+    machine.runCycles(2000);
+
+    check(machine.breakpointHit() && machine.segmentBase(1) == 0xff0000 && !(machine.cpuState().regs[23].value() & 1),
+          "AT resets the 286 on shutdown and resumes at the real-mode BIOS reset vector");
+    check(machine.cycleCount() > cycles && machine.cycleCount() == bus.clock().cycles() &&
+          bus.rtc().read() == 9 && bus.peek(0x467) == 0xde, "shutdown preserves clocks, CMOS and BIOS return data");
+}
+
 int main(int argc, char** argv) {
     if (argc == 2) {
         auto config = loadMachineConfig(argv[1], {});
@@ -188,6 +240,7 @@ int main(int argc, char** argv) {
     }
     testClocks(AtCrystal::MHz12, 6'000'000);
     testClocks(AtCrystal::MHz16, 8'000'000);
+    testShutdownReset();
     testVgaBios();
     Machine machine;
     // A far jump reloads CS from its special reset base, then run 286 PUSH imm16.

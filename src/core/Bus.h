@@ -107,7 +107,20 @@ public:
 
     void keyEvent(Keyboard::Key key, bool pressed) { kb_.keyEvent(key, pressed); }
     void enqueueScanCode(const uint8_t scancode) { kb_.enqueueScanCode(scancode); }
-    bool takeCpuResetRequest() { return kb_.takeCpuResetRequest(); }
+
+    bool takeCpuResetRequest() {
+        const bool keyboard_reset = kb_.takeCpuResetRequest();
+
+        // The 286 drives A1 low for SHUTDOWN and high for ordinary HLT.
+        // Wait until READY ends the status cycle before pulsing CPU RESET.
+        // The shutdown decoder is type-2 sheet 21 of the 5170 Technical Reference.
+        if (bus_status_ == BusStatus::Halt && passive_or_halt_ && !(address_ & 2)) {
+            bus_status_ = BusStatus::Passive;
+            return true;
+        }
+
+        return keyboard_reset;
+    }
 
     // Read a byte from a physical address without changing bus state.
     // This allows tools (disassembler/UI) to inspect memory (RAM or ROM) directly.
