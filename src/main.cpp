@@ -744,6 +744,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) { // NOLINT(readabi
     switch (event->type) {
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             app->captureMouse(false);
+            releaseHeldKeys(*app->machine->getBus(), app->guest_keys_down);
             break;
 
         case SDL_EVENT_KEY_DOWN:
@@ -889,6 +890,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 keyItem("Ctrl+Esc", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_ESCAPE});
                 ImGui::EndMenu();
             }
+
+            if (ImGui::MenuItem("Reset Keyboard")) {
+                resetGuestKeyboard(*bus, app->guest_keys_down);
+            }
+
             ImGui::Separator();
             if (ImGui::MenuItem("Reboot")) {
                 app->resetMachine();

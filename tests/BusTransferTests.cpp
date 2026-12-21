@@ -711,13 +711,19 @@ static void keyboardController(AtCrystal crystal) {
     write(0x60, 0x45);
     write(0x64, 0x20);
     require(read(0x60) == 0x45, "controller command byte round trip");
+
     write(0x64, 0xad);
+    const unsigned frame = 880 * (bus.clock().busHz() / 1'000'000); // 11 bits at 12.5 kHz
     bus.enqueueScanCode(0x1e);
-    ticks(bus, 2);
+    ticks(bus, frame);
     require(!(read(0x64) & 1), "disabled keyboard interface holds scan codes");
+
     write(0x64, 0xae);
+    require(!(read(0x64) & 1), "enabling the keyboard starts a serial transfer");
+    ticks(bus, frame);
     require((bus.pic()->getIRQLines() & 2) && read(0x60) == 0x1e, "scan code asserts IRQ1");
     require(!(bus.pic()->getIRQLines() & 2), "reading keyboard data clears IRQ1");
+
     write(0x60, 0xff);
     require(read(0x60) == 0xfa, "keyboard acknowledges reset");
     ticks(bus, 1);
@@ -725,12 +731,19 @@ static void keyboardController(AtCrystal crystal) {
 
     auto expectBytes = [&](std::initializer_list<unsigned> bytes) {
         for (const auto byte : bytes) {
-            ticks(bus, 1);
+            // A translated break consumes two keyboard frames. Controller
+            // replies can already be available when the command completes.
+            for (unsigned i = 0; i < 2 * frame && !(read(0x64) & 1); ++i) {
+                bus.tick();
+            }
+
             require((read(0x64) & 1) && read(0x60) == byte, "enhanced keyboard output byte");
         }
-        ticks(bus, 1);
+
+        ticks(bus, 2 * frame);
         require(!(read(0x64) & 1), "enhanced keyboard sequence complete");
     };
+
     auto tap = [&](SDL_Scancode key) {
         bus.keyEvent(keyboardKey(key), true);
         bus.keyEvent(keyboardKey(key), false);
@@ -766,7 +779,25 @@ static void keyboardController(AtCrystal crystal) {
     expectBytes({0x38, 0x54, 0xd4, 0xb8});
 
     sendKeyCombination(bus, held, {SDL_SCANCODE_LALT, SDL_SCANCODE_TAB});
-    expectBytes({0x38, 0x0f, 0x8f, 0xb8});
+
+    // Windows 3.1's DOS prompt hooks IRQ1 and reads port 60h before
+    // chaining to the BIOS, which reads the same scan code a second time.
+    unsigned elapsed = 0;
+    for (const auto byte : {0x38, 0x0f, 0x8f, 0xb8}) {
+        ticks(bus, (byte & 0x80 ? 2 : 1) * frame - elapsed - 1);
+        require(!(read(0x64) & 1), "no output until the scan code has arrived");
+
+        bus.tick();
+        require((read(0x64) & 1) && (bus.pic()->getIRQLines() & 2), "each scan code asserts IRQ1");
+
+        ticks(bus, frame);
+        require(read(0x60) == byte, "IRQ1 hook reads the expected Alt+Tab byte");
+
+        elapsed = frame / 8;
+        ticks(bus, elapsed);
+        require(!(read(0x64) & 1) && !(bus.pic()->getIRQLines() & 2), "hook clears OBF and IRQ1");
+        require(read(0x60) == byte, "chained BIOS handler sees the same latched byte");
+    }
 
     sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_ESCAPE});
     expectBytes({0x1d, 0x01, 0x81, 0x9d});
@@ -776,11 +807,45 @@ static void keyboardController(AtCrystal crystal) {
     expectBytes({0x1d});
     sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_PAUSE});
     expectBytes({0xe0, 0x46, 0xe0, 0xc6});
+    held[SDL_SCANCODE_LCTRL] = false;
     bus.keyEvent(keyboardKey(SDL_SCANCODE_LCTRL), false);
     expectBytes({0x9d});
 
+    // SDL released Shift before focus loss, leaving a regular key and right Alt down.
+    for (auto key : {SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RALT, SDL_SCANCODE_A}) {
+        held[key] = true;
+        bus.keyEvent(keyboardKey(key), true);
+    }
+
+    held[SDL_SCANCODE_LSHIFT] = false;
+    bus.keyEvent(keyboardKey(SDL_SCANCODE_LSHIFT), false);
+    releaseHeldKeys(bus, held);
+    require(held == decltype(held){}, "focus loss clears guest key tracking");
+    releaseHeldKeys(bus, held);
+    expectBytes({0x2a, 0xe0, 0x38, 0x1e, 0xaa, 0x9e, 0xe0, 0xb8});
+
+    // Simulate Alt being stuck in the guest after the frontend lost track of it.
+    bus.keyEvent(keyboardKey(SDL_SCANCODE_LALT), true);
+    for (auto key : {SDL_SCANCODE_RCTRL, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_A, SDL_SCANCODE_UP}) {
+        held[key] = true;
+        bus.keyEvent(keyboardKey(key), true);
+    }
+
+    expectBytes({0x38, 0xe0, 0x1d, 0x2a, 0x1e, 0xe0, 0x48});
+    resetGuestKeyboard(bus, held);
+    require(held == decltype(held){}, "Reset Keyboard clears frontend key tracking");
+    expectBytes({0x9e, 0xe0, 0xc8, 0xaa, 0xb6, 0x9d, 0xe0, 0x9d, 0xb8, 0xe0, 0xb8});
+
+    ticks(bus, bus.clock().busHz() / 2);
+    require(!(read(0x64) & 1), "Reset Keyboard stops typematic repeat");
+
+    tap(SDL_SCANCODE_PRINTSCREEN);
+    expectBytes({0xe0, 0x2a, 0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xaa});
+
     write(0x64, 0x60);
     write(0x60, 0x05); // Disable controller translation.
+    resetGuestKeyboard(bus, held);
+    expectBytes({0xf0, 0x12, 0xf0, 0x59, 0xf0, 0x14, 0xe0, 0xf0, 0x14, 0xf0, 0x11, 0xe0, 0xf0, 0x11});
     write(0x60, 0xf2);
     expectBytes({0xfa, 0xab, 0x83});
     tap(SDL_SCANCODE_UP);
