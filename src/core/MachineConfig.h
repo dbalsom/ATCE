@@ -4,6 +4,7 @@
 #include "AtClock.h"
 #include "FloppyConfig.h"
 #include "Memory.h"
+#include "Serial.h"
 #include "vga/VideoConfig.h"
 
 #include <array>
@@ -40,6 +41,7 @@ struct MachineConfig {
     uint32_t extended_kib = Memory::kMaxExtendedKiB;
     VideoConfig video;
     std::filesystem::path video_rom;
+    xtce::SerialConfig serial;
 };
 
 // An explicit file is required to exist. Otherwise try atce.toml in the

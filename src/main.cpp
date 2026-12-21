@@ -105,6 +105,10 @@ struct AppContext
     std::unique_ptr<Machine> machine;
     DebuggerManager dbg_manager;
     std::array<bool, SDL_SCANCODE_COUNT> guest_keys_down{};
+
+    bool mouse_captured = false;
+    bool mouse_left = false, mouse_right = false;
+
     bool running{true};
 
     // Blip buffer for audio
@@ -173,6 +177,28 @@ struct AppContext
     std::string disk_load_error;
     std::array<std::string, 2> floppy_filenames;
     FloppyDrop floppy_drop;
+
+    void captureMouse(bool capture) {
+        if (capture == mouse_captured || !machine->getBus()->serial().hasMouse()) {
+            return;
+        }
+
+        if (!SDL_SetWindowRelativeMouseMode(window, capture)) {
+            SDL_Log("Could not change mouse capture: %s", SDL_GetError());
+            return;
+        }
+
+        mouse_captured = capture;
+        auto& io = ImGui::GetIO();
+
+        if (capture) {
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange;
+        } else {
+            io.ConfigFlags &= ~(ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange);
+            mouse_left = mouse_right = false;
+            machine->getBus()->serial().mouseInput(0, 0, false, false);
+        }
+    }
 
     void resetUtilization() {
         utilization_counter_ticks = 0;
@@ -660,35 +686,65 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) { // NOLINT(readabi
     auto* app = static_cast<AppContext*>(appstate);
 
     if (event->type >= SDL_EVENT_DROP_FIRST && event->type <= SDL_EVENT_DROP_LAST) {
+        if (event->type == SDL_EVENT_DROP_BEGIN && app->mouse_captured) {
+            app->captureMouse(false);
+        }
+
         app->floppy_drop.handle(event->drop);
         return SDL_APP_CONTINUE;
     }
 
-    // Let ImGui process the event first
-    ImGui_ImplSDL3_ProcessEvent(event);
-    // Get a ImGuiIO for input capture checks
     const ImGuiIO& io = ImGui::GetIO();
 
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_MIDDLE &&
+        (app->mouse_captured || !io.WantCaptureMouse) && app->machine->getBus()->serial().hasMouse()) {
+        app->captureMouse(!app->mouse_captured);
+        return SDL_APP_CONTINUE;
+    }
+
+    // Keep captured pointer events out of the debugger, including during a drag.
+    if (app->mouse_captured) {
+        auto& serial = app->machine->getBus()->serial();
+
+        switch (event->type) {
+            case SDL_EVENT_MOUSE_MOTION:
+                serial.mouseInput(event->motion.xrel, event->motion.yrel, app->mouse_left, app->mouse_right);
+                return SDL_APP_CONTINUE;
+
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                {
+                    const bool down = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+
+                    if (event->button.button == SDL_BUTTON_LEFT) {
+                        app->mouse_left = down;
+                    }
+
+                    if (event->button.button == SDL_BUTTON_RIGHT) {
+                        app->mouse_right = down;
+                    }
+
+                    serial.mouseInput(0, 0, app->mouse_left, app->mouse_right);
+                    return SDL_APP_CONTINUE;
+                }
+
+            case SDL_EVENT_MOUSE_WHEEL:
+                return SDL_APP_CONTINUE;
+
+            case SDL_EVENT_KEY_DOWN:
+                if (event->key.scancode == SDL_SCANCODE_F12) {
+                    app->captureMouse(false);
+                    return SDL_APP_CONTINUE;
+                }
+                break;
+        }
+    }
+
+    ImGui_ImplSDL3_ProcessEvent(event);
     switch (event->type) {
-            // case SDL_EVENT_MOUSE_MOTION:
-            //     SDL_Log("MOUSE MOTION: x=%f y=%f rel=(%f,%f)",
-            //             event->motion.x, event->motion.y,
-            //             event->motion.xrel, event->motion.yrel);
-            //     break;
-            //
-            // case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            //     SDL_Log("MOUSE BUTTON DOWN: button=%d at (%f,%f)",
-            //             event->button.button, event->button.x, event->button.y);
-            //     break;
-            //
-            // case SDL_EVENT_MOUSE_BUTTON_UP:
-            //     SDL_Log("MOUSE BUTTON UP: button=%d at (%f,%f)",
-            //             event->button.button, event->button.x, event->button.y);
-            //     break;
-            //
-            // case SDL_EVENT_MOUSE_WHEEL:
-            //     SDL_Log("MOUSE WHEEL: x=%f y=%f", event->wheel.x, event->wheel.y);
-            //     break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            app->captureMouse(false);
+            break;
 
         case SDL_EVENT_KEY_DOWN:
             if (!io.WantCaptureKeyboard && !event->key.repeat) {
@@ -753,8 +809,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->resetUtilization();
 
         char title[128];
-        snprintf(title, sizeof(title), "ATCE — %.1f FPS | CPU %.2f MHz | %s %.1f Hz | %d%%", app->fps,
-                 app->effective_mhz, bus->vga().name(), app->virtual_refresh_hz, utilization);
+        snprintf(title, sizeof(title), "ATCE — %.1f FPS | CPU %.2f MHz | %s %.1f Hz | %d%%%s", app->fps,
+                 app->effective_mhz, bus->vga().name(), app->virtual_refresh_hz, utilization,
+                 app->mouse_captured ? " | F12 releases mouse" : "");
         SDL_SetWindowTitle(app->window, title);
     }
 
@@ -809,6 +866,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
         if (ImGui::BeginMenu("Machine")) {
             ImGui::MenuItem("POST Card", nullptr, &app->show_post_card);
+
+            if (ImGui::MenuItem("Capture mouse", "Middle click", app->mouse_captured, bus->serial().hasMouse())) {
+                app->captureMouse(!app->mouse_captured);
+            }
+
             if (ImGui::BeginMenu("Send")) {
                 const auto keyItem = [&](const char* label, std::initializer_list<SDL_Scancode> keys) {
                     if (ImGui::MenuItem(label)) {

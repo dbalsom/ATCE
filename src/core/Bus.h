@@ -58,10 +58,11 @@ public:
 
     explicit Bus(const uint32_t conventional_kib = Memory::kMaxConventionalKiB,
                  const uint32_t extended_kib = Memory::kMaxExtendedKiB,
-                 VideoConfig video = {}, FloppyDriveTypes floppy_types = kDefaultFloppyDrives,
+                 VideoConfig video = {}, xtce::SerialConfig serial = {},
+                 FloppyDriveTypes floppy_types = kDefaultFloppyDrives,
                  AtCrystal crystal = AtClock::kDefaultCrystal)
         : clock_(crystal), memory_(conventional_kib, extended_kib), vga_(video), ide_(clock_.busHz()),
-          fdc_(floppy_types), kb_(clock_.busHz()) {
+          serial_(serial), fdc_(floppy_types), kb_(clock_.busHz()) {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
         // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.

@@ -26,6 +26,12 @@ adapter = 'vga'
 # For EGA, 0b1001 selects an enhanced color display with 350-line text.
 # ega_switches = 0b1001
 
+[serial]
+# The two 16550A ports are always present. Attach a Microsoft serial mouse
+# to 'com1' or 'com2', or choose 'none' to leave both ports free.
+mouse = 'com2'
+mouse_speed = 1.0
+
 # Use the XTIDE Universal BIOS for the primary IDE controller.
 # Remove this entry to use the system BIOS alone.
 [[rom]]

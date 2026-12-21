@@ -8,11 +8,12 @@ void SerialStatusWindow::show(bool* open) {
         auto& serial = machine_->getBus()->serial();
         for (unsigned i = 0; i < 2; ++i) {
             const auto s = serial.port(i).debugState();
+            const bool mouse = machine_->configuration().serial.mouse_port == i;
             const unsigned base = i == 0 ? xtce::SerialController::Com1 : xtce::SerialController::Com2;
 
             ImGui::SeparatorText(i == 0 ? "COM1" : "COM2");
             ImGui::Text("%04Xh   IRQ%u %s   %s", base, i == 0 ? 4 : 3, s.irq ? "on" : "off",
-                        (s.mcr & 0x10) ? "Loopback" : "Disconnected");
+                        (s.mcr & 0x10) ? "Loopback" : mouse ? "Microsoft mouse" : "Disconnected");
 
             const char parity = (s.lcr & 8) ? "OEMS"[(s.lcr >> 4) & 3] : 'N';
             const char* stop = !(s.lcr & 4) ? "1" : (s.lcr & 3) ? "2" : "1.5";

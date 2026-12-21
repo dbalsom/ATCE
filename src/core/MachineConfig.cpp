@@ -3,6 +3,7 @@
 #include "MachineConfig.h"
 #include "../third_party/tomlplusplus/toml.hpp"
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <stdexcept>
@@ -68,7 +69,7 @@ MachineConfig readConfig(const fs::path& file) {
     std::ifstream input(file, std::ios::binary);
     if (!input) { throw std::runtime_error("cannot open configuration file"); }
     const auto root = toml::parse(input);
-    asTable(root, "configuration", {"clock", "bios", "rom", "storage", "memory", "video"});
+    asTable(root, "configuration", {"clock", "bios", "rom", "storage", "memory", "video", "serial"});
 
     MachineConfig config;
     const auto directory = file.parent_path();
@@ -81,6 +82,34 @@ MachineConfig readConfig(const fs::path& file) {
                 throw std::runtime_error("clock.at_crystal_mhz must be the integer 12 or 16");
             }
             config.at_crystal = static_cast<AtCrystal>(value->get());
+        }
+    }
+
+    if (const auto* node = root.get("serial")) {
+        const auto& table = asTable(*node, "serial", {"mouse", "mouse_speed"});
+
+        if (const auto* mouse = table.get("mouse")) {
+            const auto name = mouse->value<std::string_view>();
+
+            if (name == "com1") {
+                config.serial.mouse_port = 0;
+            } else if (name == "com2") {
+                config.serial.mouse_port = 1;
+            } else if (name == "none") {
+                config.serial.mouse_port.reset();
+            } else {
+                throw std::runtime_error("serial.mouse must be 'com1', 'com2' or 'none'");
+            }
+        }
+
+        if (const auto* speed = table.get("mouse_speed")) {
+            const auto value = speed->value<double>();
+
+            if (!speed->is_number() || !value || !std::isfinite(*value) || *value < 0.01) {
+                throw std::runtime_error("serial.mouse_speed must be a finite number of at least 0.01");
+            }
+
+            config.serial.mouse_speed = *value;
         }
     }
 

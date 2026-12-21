@@ -29,7 +29,7 @@ std::vector<uint8_t> readImage(const std::filesystem::path& path, size_t max_byt
 } // namespace
 
 Machine::Machine(CpuSelection, MachineConfig config)
-    : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib, config_.video,
+    : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib, config_.video, config_.serial,
                                       config_.floppy_types, config_.at_crystal) {
     if (!config_.bios.empty()) {
         bus_.loadBios(readImage(config_.bios, 65536), config_.bios_address);

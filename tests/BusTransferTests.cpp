@@ -667,7 +667,7 @@ static void resetAndDma() {
 }
 
 static void keyboardController(AtCrystal crystal) {
-    Bus bus(Memory::kMaxConventionalKiB, Memory::kMaxExtendedKiB, {}, kDefaultFloppyDrives, crystal);
+    Bus bus(Memory::kMaxConventionalKiB, Memory::kMaxExtendedKiB, {}, {}, kDefaultFloppyDrives, crystal);
     bus.reset();
     auto read = [&](unsigned port) {
         bus.startAccess(port, BusStatus::IoRead, 1);

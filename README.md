@@ -66,19 +66,19 @@ file.
 The `--bios`, `--floppy0` and `--floppy1` command-line switches override any configured file paths for one run and
 resolve relative to the working directory.
 
-| Setting | Meaning |
-| --- | --- |
-| `clock.at_crystal_mhz` | AT crystal in MHz. Choose `16` (default) for an 8 MHz CPU and bus, or `12` for 6 MHz.|
-| `memory.conventional_kib` | Conventional RAM starting at physical address zero, in whole KiB from 0 to 640. The default of 640 maps RAM through `0x9FFFF`. |
-| `memory.extended_kib` | Extended RAM starting at `0x100000`, in whole KiB. Set to 0 to disable it. If you omit this setting, ATCE maps the full 15232 KiB through `0xFDFFFF`. |
-| `bios.path` | System BIOS image, 16 bytes through 64 KiB. |
-| `bios.even`, `bios.odd` | Two equal-length chip dumps at an even base. Each chip is mapped to its own bus lane at both BIOS addresses. |
-| `bios.address` | Physical base of the system BIOS. Defaults to 1 MiB minus the image size, with mirroring at the end of the address space for the RESET vector. |
-| `[[rom]]` | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. |
-| `storage.floppy0_type`, `storage.floppy1_type` | Drive types for A and B. Defaults are `'1.2m'` and `'1.44m'`. |
-| `storage.floppy0`, `storage.floppy1` | Optional paths to raw floppy images for A and B. |
-| `storage.nvram` | Optional raw 64-byte RTC/CMOS image. The default configuration uses `state/at.nvram`. |
-| `storage.device0_vhd`, `storage.device1_vhd` | Fixed VHDs for the two devices on the primary IDE channel. See [IDE setup](packaging/xub/README.md). |
+| Setting                                        | Meaning                                                                                                                                                                                                                                                                                        |
+|------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `clock.at_crystal_mhz`                         | AT crystal in MHz. Choose `16` (default) for an 8 MHz CPU and bus, or `12` for 6 MHz. ISA OSC stays at 14.31818 MHz and clocks the PIT through a divide-by-12 circuit.                                                                                                                         |
+| `memory.conventional_kib`                      | Conventional RAM starting at physical address zero, in whole KiB from 0 to 640. The default of 640 maps RAM through `0x9FFFF`.                                                                                                                                                                 |
+| `memory.extended_kib`                          | Extended RAM starting at `0x100000`, in whole KiB. Set to 0 to disable it. If you omit this setting, ATCE maps the full 15232 KiB through `0xFDFFFF`.                                                                                                                                          |
+| `bios.path`                                    | System BIOS image, 16 bytes through 64 KiB.                                                                                                                                                                                                                                                    |
+| `bios.even`, `bios.odd`                        | Two equal-length chip dumps at an even base. Each chip is mapped to its own bus lane at both BIOS addresses.                                                                                                                                                                                   |
+| `bios.address`                                 | Physical base of the system BIOS. Defaults to 1 MiB minus the image size, with mirroring at the end of the address space for the RESET vector.                                                                                                                                                 |
+| `[[rom]]`                                      | An additional read-only mapping with a 24-bit `address`. Use `path` for a contiguous image, or specify an `even` chip, an `odd` chip, or both. Each chip starts at the first address of its parity at or above the base, then advances by two. Overlap is checked independently for each lane. |
+| `storage.floppy0_type`, `storage.floppy1_type` | Drive types for A and B. Defaults are `'1.2m'` and `'1.44m'`.                                                                                                                                                                                                                                  |
+| `storage.floppy0`, `storage.floppy1`           | Optional paths to raw floppy images for A and B.                                                                                                                                                                                                                                               |
+| `storage.nvram`                                | Optional raw 64-byte RTC/CMOS image. The default configuration uses `state/at.nvram`.                                                                                                                                                                                                          |
+| `storage.device0_vhd`, `storage.device1_vhd`   | Fixed VHDs for the two devices on the primary IDE channel. See [IDE setup](packaging/xub/README.md).                                                                                                                                                                                           |
 
 ## CMOS NVRAM
 
@@ -88,6 +88,11 @@ types in CMOS byte `10h`, the drive count and presence bits in `14h`, and the AT
 Other configuration bytes must be manually set. With a new CMOS image, the Award BIOS may pause for F1 during POST
 until such values are correctly specified. For unattended benchmarks, first save the machine settings in BIOS Setup and
 use the same `storage.nvram` file.
+
+ATCE saves guest writes to the image immediately except for the BIOS shutdown byte (`0Fh`), which gets toggled very
+frequently during Windows 3.1 standard mode operation. Changes to that byte take effect immediately in the RTC and are
+written to disk on the next CMOS save or clean exit. Closing the emulator while this byte is written may cause the next
+boot to fail; simply restart the machine.
 
 On startup ATCE advances the clock by the time elapsed since the image was last modified; no date or time configuration
 is necessary.
@@ -112,11 +117,43 @@ Use **Media → Drive A** or **Drive B** to load, eject or change write protecti
 write-protected by default. If you allow writes, changes stay in emulated memory until ejection or exit.
 The original image file is unchanged.
 
+## Keyboard
+
+A number of keys and key chords can be sent to the guest machine via the **Machine → Send** menu.
+
+ATCE releases held keys and modifiers when its window loses focus. If a key still gets stuck, choose **Machine → Reset
+Keyboard** to also release both sides of Shift, Ctrl and Alt.
+
 ## Serial ports
 
 ATCE provides two 16550A UARTs. COM1 uses `03F8h` and IRQ4. COM2 uses `02F8h` and IRQ3. The ports start with FIFOs
 disabled. Guest software can enable 16-byte transmit and receive FIFOs. **Debug → Serial Ports** shows both ports'
 registers, line format, queue depths, interrupt state and traffic counters.
+
+## Serial Mouse
+
+A two-button Microsoft serial mouse is emulated, defaulting to COM2.
+In DOS, you may need to load a serial mouse driver such as CuteMouse. Some operating environments like Windows and
+GeoWorks support their own mouse drivers.
+
+> [!NOTE]
+> The last version of CuteMouse to support the 8088/8086 was v1.9.1.
+
+### Mouse Capture
+
+- Middle-click the guest display or choose **Machine → Capture mouse** to send movement and clicks to the guest.
+- Press **F12**, middle-click again, or switch away from the window to release the pointer.
+
+The following settings are optional. Set `mouse` to `'com1'`, `'com2'` or `'none'`.
+The serial mouse uses 1200 baud, 7N1.
+
+`mouse_speed` multiplies the default sensitivity and accepts values of 0.01 or greater.
+
+```toml
+[serial]
+mouse = 'com2'
+mouse_speed = 1.0
+```
 
 ## Video
 

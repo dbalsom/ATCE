@@ -92,6 +92,24 @@ int main() {
             writeFile("clock.toml", std::string("[clock]\nat_crystal_mhz = ") + value);
             expectFailure([&]{ loadMachineConfig("clock.toml", {}); }, "clock.at_crystal_mhz");
         }
+
+        check(loadMachineConfig({}, app).serial.mouse_port == 1, "mouse defaults to COM2");
+
+        writeFile("mouse.toml", "[serial]\nmouse = 'com1'\nmouse_speed = 1.5\n");
+        const auto serial = loadMachineConfig("mouse.toml", {}).serial;
+        check(serial.mouse_port == 0 && serial.mouse_speed == 1.5, "configure serial mouse port and speed");
+
+        writeFile("mouse.toml", "[serial]\nmouse = 'none'\n");
+        check(!loadMachineConfig("mouse.toml", {}).serial.mouse_port, "disconnect mouse");
+
+        writeFile("mouse.toml", "[serial]\nmouse = 'com3'\n");
+        expectFailure([&]{ loadMachineConfig("mouse.toml", {}); }, "serial.mouse");
+
+        for (const auto* value : {"0", "-1", "nan", "inf", "false"}) {
+            writeFile("mouse.toml", std::string("[serial]\nmouse_speed = ") + value);
+            expectFailure([&]{ loadMachineConfig("mouse.toml", {}); }, "serial.mouse_speed");
+        }
+
         {
             auto machine = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig({}, app));
             auto& bus = *machine->getBus();

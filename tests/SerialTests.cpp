@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #include "Bus.h"
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -16,7 +17,9 @@ void check(bool value, const char* description) {
 }
 
 void run(auto& device, unsigned clocks) {
-    while (clocks--) { device.tick(); }
+    while (clocks--) {
+        device.tick();
+    }
 }
 
 void setup(Uart16550A& uart, uint16_t divisor, uint8_t format) {
@@ -93,7 +96,9 @@ void receiveFifo() {
     for (unsigned i = 0; i < 4; ++i) {
         uart.write(2, uint8_t((i << 6) | 7));
         check(uart.read(2) == 0xc1, "detect working 16550A FIFOs");
-        for (unsigned j = 0; j < levels[i]; ++j) { uart.queueReceive(uint8_t(j)); }
+        for (unsigned j = 0; j < levels[i]; ++j) {
+            uart.queueReceive(uint8_t(j));
+        }
         run(uart, levels[i] * 160 - 1);
         check(!uart.interruptPending(), "below trigger");
         uart.tick();
@@ -220,6 +225,95 @@ void busPorts() {
     check(!(bus.getIRQLines() & 0x18) && in(bus, 0x2fc) == 0 && in(bus, 0x3ff) == 0, "reset both ports");
 }
 
+void mousePackets() {
+    Bus bus(640, 0);
+    bus.reset();
+
+    auto& serial = bus.serial();
+    auto& uart = serial.port(1);
+
+    auto advance = [&](uint64_t clocks) {
+        const auto end = uart.clock() + clocks;
+        while (uart.clock() < end) {
+            bus.tick();
+        }
+    };
+
+    constexpr unsigned byte = 13'824;
+    out(bus, 0x2fb, 0x82);
+    out(bus, 0x2f8, 96);
+    out(bus, 0x2f9, 0);
+    out(bus, 0x2fb, 2);
+    out(bus, 0x2f9, 1);
+    check(uart.frameClocks() == byte, "1200 baud 7N1");
+
+    advance(18'431);
+    out(bus, 0x2fc, 0x0b);
+    advance(byte);
+    check(in(bus, 0x2fd) == 0x60, "short RTS pulse does not identify");
+
+    out(bus, 0x2fc, 9);
+    serial.mouseInput(30, 22, false, false);
+    advance(18'432);
+    out(bus, 0x2fc, 0x0b);
+    advance(byte - 1);
+    check(!(bus.getIRQLines() & 8) && in(bus, 0x2fa) == 1, "ID takes a full frame");
+
+    advance(1);
+    check((bus.getIRQLines() & 8) && in(bus, 0x2fa) == 4 && in(bus, 0x2f8) == 'M' &&
+          !(bus.getIRQLines() & 8), "Microsoft identification byte on IRQ3");
+
+    auto packet = [&](std::array<uint8_t, 3> expected) {
+        for (auto value : expected) {
+            advance(byte);
+            check((bus.getIRQLines() & 8) && in(bus, 0x2f8) == value, "relative packet framing and data");
+        }
+    };
+
+    serial.mouseInput(1, -1, false, false);
+    advance(byte * 3);
+    check(in(bus, 0x2fd) == 0x60, "sub-count motion stays pending, reset discarded stale motion");
+
+    serial.mouseInput(7, -7, false, false);
+    serial.mouseInput(0, 0, true, false);
+    serial.mouseInput(0, 0, false, false);
+
+    packet({0x4c, 3, 61});
+    packet({0x60, 0, 0});
+    packet({0x40, 0, 0});
+
+    serial.mouseInput(400, -400, true, true);
+    packet({0x79, 63, 0});
+    packet({0x7c, 23, 42});
+}
+
+void mouseOptions() {
+    xtce::SerialController serial({0, 2.0});
+    setup(serial.port(0), 96, 2);
+    serial.write(0x3fc, 3);
+    serial.mouseInput(8, 0, false, true);
+
+    constexpr auto packet_clocks = Uart16550A::ClockHz / 1200 * 9 * 3;
+    run(serial, packet_clocks);
+    check(serial.port(0).debugState().received == 3 && serial.port(0).read(0) == 0 &&
+          serial.port(1).debugState().received == 0, "configured mouse only sends to COM1");
+
+    serial.write(0x3fa, 7);
+    serial.mouseInput(8, 0, false, false);
+    run(serial, packet_clocks);
+    check(serial.read(0x3f8) == 0x40 && serial.read(0x3f8) == 6 && serial.read(0x3f8) == 0,
+          "speed multiplier scales only movement");
+
+    xtce::SerialController disconnected({std::nullopt, 1.0});
+    run(disconnected, 50'000);
+    disconnected.write(0x3fc, 3);
+    disconnected.write(0x2fc, 3);
+    disconnected.mouseInput(40, 20, true, true);
+    run(disconnected, 150'000);
+    check(disconnected.read(0x3fd) == 0x60 && disconnected.read(0x2fd) == 0x60,
+          "no identification or motion with mouse disconnected");
+}
+
 } // namespace
 
 int main() {
@@ -227,4 +321,6 @@ int main() {
     receiveFifo();
     transmitFifo();
     busPorts();
+    mousePackets();
+    mouseOptions();
 }
