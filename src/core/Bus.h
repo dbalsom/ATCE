@@ -23,6 +23,7 @@
 #include "Pic.h"
 #include "Pit.h"
 #include "Rtc.h"
+#include "Serial.h"
 #include "vga/Vga.h"
 
 class Bus
@@ -83,6 +84,7 @@ public:
     RTC& rtc() { return rtc_; }
     PIT* pit() { return &pit_; }
     IdeController& ide() { return ide_; }
+    xtce::SerialController& serial() { return serial_; }
     FDC* fdc() { return &fdc_; }
     DMAC* dmac() { return &dmac_; }
     DMAC* secondaryDmac() { return &secondary_dmac_; }
@@ -140,10 +142,12 @@ public:
         pit_.setGate(2, false);
         last_counter2_output_ = pit_.getOutput(2);
         ide_.reset();
+        serial_.reset();
         fdc_.reset();
         kb_.reset();
         vga_.reset();
         clock_.reset();
+        serial_clock_ = 0;
         pit_phase_ = 0;
         last_counter0_output_ = false;
         last_counter1_output_ = true;
@@ -212,11 +216,17 @@ public:
 
     void tick() {
         const auto osc_ticks = clock_.tick();
+        // The RTC and UARTs have independent crystals, each slower than CLK.
         rtc_clock_ += 32768;
         if (rtc_clock_ >= clock_.busHz()) {
             rtc_clock_ -= clock_.busHz();
             rtc_.tick();
             setIRQLine(8, rtc_.interruptPending());
+        }
+        serial_clock_ += xtce::Uart16550A::ClockHz;
+        if (serial_clock_ >= clock_.busHz()) {
+            serial_clock_ -= clock_.busHz();
+            if (serial_.tick()) { updateSerialIrqs(); }
         }
         if (ide_.isEnabled()) {
             if (ide_.isBusy()) {
@@ -468,6 +478,11 @@ public:
             case 0x03f0:
                 fdc_.writeIO(address_ - 0x03f0, data);
                 break;
+            case xtce::SerialController::Com1:
+            case xtce::SerialController::Com2:
+                serial_.write(address_, data);
+                updateSerialIrqs();
+                break;
         }
     }
 
@@ -528,6 +543,12 @@ public:
                 }
                 case 0x03f0:
                     return fdc_.readIO(address_ - 0x03f0);
+                case xtce::SerialController::Com1:
+                case xtce::SerialController::Com2: {
+                    const auto value = serial_.read(address_);
+                    updateSerialIrqs();
+                    return value;
+                }
                 default:
                     return 0xff;
             }
@@ -616,6 +637,11 @@ public:
     }
 
 private:
+    void updateSerialIrqs() {
+        setIRQLine(4, serial_.port(0).interruptPending());
+        setIRQLine(3, serial_.port(1).interruptPending());
+    }
+
     // Peeks should not set the EGA/VGA latches
     uint8_t readMemoryByte(uint32_t address) {
         if (address >= 0xa0000 && address < Vga::RomBase && !isRom(address)) {
@@ -675,6 +701,10 @@ private:
         }
         if (port == IdeController::kControlPort) { return port; }
         if (port >= 0x03f0 && port <= 0x03f7) { return 0x03f0; }
+        const auto serial_base = port & 0xfff8;
+        if (serial_base == xtce::SerialController::Com1 || serial_base == xtce::SerialController::Com2) {
+            return serial_base;
+        }
         return port;
     }
 
@@ -894,9 +924,11 @@ private:
     PIC secondary_pic_;
     RTC rtc_;
     unsigned rtc_clock_ = 0;
+    unsigned serial_clock_ = 0;
     PIT pit_;
     Vga vga_;
     IdeController ide_;
+    xtce::SerialController serial_;
     FDC fdc_;
     Keyboard kb_;
     uint8_t system_control_b_ = kDisableParityCheck | kDisableChannelCheck;

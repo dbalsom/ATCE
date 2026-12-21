@@ -35,7 +35,8 @@ static void testClocks(AtCrystal crystal, unsigned cpu_hz) {
     check(machine.cycleCount() == cpu_hz && bus.clock().cycles() == cpu_hz, "one second at the selected speed");
     check(bus.vga().ticks() == 14'318'180 && machine.getElapsedPitTicks(true) == 1'193'181,
           "one second of OSC and speaker timing at either AT speed");
-    check(bus.rtc().read() & 0x10, "RTC updates after one second at either CPU speed");
+    check(bus.serial().port(0).clock() == 1'843'200 && (bus.rtc().read() & 0x10),
+          "UART and RTC keep their independent clock rates");
     // The eight OSC periods left over at the second boundary count toward the next PIT tick.
     machine.runCycles(cpu_hz == 6'000'000 ? 2 : 3);
     check(machine.getElapsedPitTicks(false) == 1, "PIT retains fractional time across audio frames");

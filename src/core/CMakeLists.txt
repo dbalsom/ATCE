@@ -2,7 +2,7 @@ set(MC286_BUILD_TESTS ${XTCE_BUILD_TESTS})
 add_subdirectory(mc286)
 
 add_library(atce_core STATIC AtaDevice.cpp HardDisk.cpp IdeController.cpp Memory.cpp Machine.cpp MachineConfig.cpp
-    Rtc.cpp TemporaryFilePath.cpp
+    Rtc.cpp Serial.cpp Uart16550A.cpp TemporaryFilePath.cpp
     vga/Vga.cpp vga/VgaDisplay.cpp vga/Crtc.cpp vga/AttributeController.cpp
     vga/GraphicsController.cpp vga/Sequencer.cpp)
 target_compile_features(atce_core PUBLIC cxx_std_20)

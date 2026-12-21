@@ -35,6 +35,10 @@ add_executable(vga_tests VgaTests.cpp)
 target_link_libraries(vga_tests PRIVATE atce_core)
 add_test(NAME vga COMMAND vga_tests)
 
+add_executable(serial_tests SerialTests.cpp)
+target_link_libraries(serial_tests PRIVATE atce_core)
+add_test(NAME serial COMMAND serial_tests)
+
 add_executable(rtc_tests RtcTests.cpp)
 target_link_libraries(rtc_tests PRIVATE atce_core)
 add_test(NAME rtc COMMAND rtc_tests)

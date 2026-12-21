@@ -25,6 +25,8 @@ target_sources(${EXECUTABLE_NAME} PRIVATE
     PicStatusWindow.h
     PostCardWindow.cpp
     PostCardWindow.h
+    SerialStatusWindow.cpp
+    SerialStatusWindow.h
     StackViewerWindow.cpp
     StackViewerWindow.h
     VideoCardStatusWindow.cpp

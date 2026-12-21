@@ -112,6 +112,12 @@ Use **Media → Drive A** or **Drive B** to load, eject or change write protecti
 write-protected by default. If you allow writes, changes stay in emulated memory until ejection or exit.
 The original image file is unchanged.
 
+## Serial ports
+
+ATCE provides two 16550A UARTs. COM1 uses `03F8h` and IRQ4. COM2 uses `02F8h` and IRQ3. The ports start with FIFOs
+disabled. Guest software can enable 16-byte transmit and receive FIFOs. **Debug → Serial Ports** shows both ports'
+registers, line format, queue depths, interrupt state and traffic counters.
+
 ## Video
 
 ATCE defaults to VGA with the [Plex86/Bochs VGA BIOS for the 80286](firmware/vgabios/README.md) built into the

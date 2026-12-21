@@ -197,8 +197,8 @@ static void ioPortDecoding() {
     require(read(0x07d5) == 0x52 && read(0x03b5) == 0xff, "color CRTC decodes ten address bits");
     write(0x03c2, 0);
     require(read(0x03b5) == 0x52 && read(0x03d5) == 0xff, "misc output selects the monochrome CRTC");
-    require(read(0x03f4) != 0xff && read(0x03e4) == 0xff && read(0x03fc) == 0xff &&
-            read(0x07f4) == 0xff, "only the primary diskette range selects the FDC");
+    require(read(0x03f4) != 0xff && read(0x03e4) == 0xff && read(0x03fc) == 0 &&
+            read(0x07f4) == 0xff, "the primary diskette range ends before COM1 modem control");
 }
 
 static void initPicCascade(Bus& bus, uint8_t secondary_mask) {

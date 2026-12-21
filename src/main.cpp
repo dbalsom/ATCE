@@ -53,6 +53,7 @@
 #include "gui/MemoryViewerWindow.h"
 #include "gui/PicStatusWindow.h"
 #include "gui/PostCardWindow.h"
+#include "gui/SerialStatusWindow.h"
 #include "gui/StackViewerWindow.h"
 #include "gui/VideoCardStatusWindow.h"
 #include "gui/imgui_memory_editor.h"
@@ -148,6 +149,7 @@ struct AppContext
     bool show_cpu_viewer{false};
     bool show_video_card_viewer{false};
     bool show_pic_viewer{false};
+    bool show_serial_viewer{false};
     bool show_dma_viewer{false};
     bool show_display_debug{false};
     bool cpu_running{true};
@@ -627,6 +629,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ctx->dbg_manager.addWindow("Video Card Status", std::make_unique<VideoCardStatusWindow>(machine),
                                &ctx->show_video_card_viewer);
     ctx->dbg_manager.addWindow("PIC Status", std::make_unique<PicStatusWindow>(machine), &ctx->show_pic_viewer);
+    ctx->dbg_manager.addWindow("Serial Ports", std::make_unique<SerialStatusWindow>(machine), &ctx->show_serial_viewer);
     ctx->dbg_manager.addWindow("DMA Status", std::make_unique<DmacStatusWindow>(machine), &ctx->show_dma_viewer);
     // Display debug window uses the app's displayTexture pointer
     ctx->dbg_manager.addWindow("Display Debug", std::make_unique<DisplayDebugWindow>(&ctx->display_texture),
