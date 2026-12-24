@@ -13,7 +13,7 @@ adapter = 'vga'
 
 [memory]
 conventional_kib = 640
-extended_kib = 0
+extended_kib = 2048
 
 [storage]
 floppy0_type = '1.2m'
