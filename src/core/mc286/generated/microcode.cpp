@@ -1646,40 +1646,55 @@ constexpr const char* annotations[] = {
 }
 
 MicrostepResult ExecutionUnit::executeMicrocode() {
-    unsigned nextPc = pendingBranch && pendingBranch->taken ? pendingBranch->next : unsigned(pc) + 1;
-    std::optional<Branch> newBranch;
-    bool requestCompletion = false;
-    const bool complete = pendingCompletion && !pendingFault;
+    struct Step {
+        unsigned nextPc;
+        const bool complete;
+        std::optional<uint16_t> sampledCount;
+        uint16_t sampledCountMask;
+        std::optional<Branch> newBranch{};
+        std::optional<ProtectionFault> requestedFault{};
+        bool requestCompletion = false;
+        bool divideFault = false;
+    };
+    Step step{
+        pendingBranch && pendingBranch->taken ? pendingBranch->next : unsigned(pc) + 1,
+        pendingCompletion && !pendingFault,
+        current.regs[0x2D],
+        current.regs[0x2D] ? current.regKnownMasks[0x2D] : uint16_t(0)
+    };
     const bool redirectDue = protectionRedirect.has_value();
-    bool divideFault = false;
     const bool repeating = current.repeatControlActive == true;
-    auto sampledCount = current.regs[0x2D];
-    auto sampledCountMask = sampledCount ? current.regKnownMasks[0x2D] : uint16_t(0);
 
-    // A fault drains through the following word before entering its handler.
-    std::optional<ProtectionFault> requestedFault;
+    // A fault will drain through the following word before entering its handler.
     uint16_t restartIp = 0;
     if (pendingFault) {
         if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
         if (streaming) { restartIp = reg(13); }
     }
-    std::optional<Event> event;
     const bool inhibitAfterSs = sequencerFlags.loadsStackSegment && !previousSsInhibit;
-    if (complete && !inhibitAfterSs && !sequencerFlags.shutdownRequested && (current.interrupts || repeating || trapOnEntry == true)) {
-        if (eventDelivery || faultDelivery) {
-            event = pendingPinInterrupt();
-        } else {
-            event = repeatExitEvent ? repeatExitEvent : interruptCandidate();
-            if (event == Event::Intr) {
-                if (!sequencerFlags.inhibitNewlyEnabledIntr) { unsupported("previous IF at STI boundary unknown"); }
-                if (*sequencerFlags.inhibitNewlyEnabledIntr) { event.reset(); }
-            }
+    const auto event = [&]() -> std::optional<Event> {
+        if (!step.complete || inhibitAfterSs || sequencerFlags.shutdownRequested ||
+            !(current.interrupts || repeating || trapOnEntry == true)) {
+            return std::nullopt;
         }
-    }
-    switch (pc) {
+        if (eventDelivery || faultDelivery) { return pendingPinInterrupt(); }
+        const auto candidate = repeatExitEvent ? repeatExitEvent : interruptCandidate();
+        if (candidate == Event::Intr) {
+            if (!sequencerFlags.inhibitNewlyEnabledIntr) { unsupported("previous IF at STI boundary unknown"); }
+            if (*sequencerFlags.inhibitNewlyEnabledIntr) { return std::nullopt; }
+        }
+        return candidate;
+    }();
+
+    // Each captureless lambda converts to a plain function pointer. A false
+    // result will retry this word without committing any sequencer state.
+    using Handler = bool (*)(ExecutionUnit&, Step&);
+    static constexpr Handler handlers[] = {
 #include "microcode_dispatch.inc"
-        default: unsupported("microaddress outside populated 286 ROM");
-    }
+    };
+    static_assert(sizeof(handlers) / sizeof(*handlers) == MicrocodeSize);
+    if (pc >= MicrocodeSize) { unsupported("microaddress outside populated 286 ROM"); }
+    if (!handlers[pc](*this, step)) { return MicrostepResult::Waiting; }
 
     if (pc == 0x541) {
         if (deliveryStage == DeliveryStage::None) {
@@ -1691,30 +1706,30 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
         }
     }
 
-    if (!complete && nextPc >= MicrocodeSize) { unsupported("sequential microaddress outside ROM"); }
-    if (requestCompletion && repeating) { (void)interruptCandidate(); }
+    if (!step.complete && step.nextPc >= MicrocodeSize) { unsupported("sequential microaddress outside ROM"); }
+    if (step.requestCompletion && repeating) { (void)interruptCandidate(); }
     if (redirectDue && protectionRedirect) {
-        if (requestedFault && requestedFault->kind == ProtectionFaultKind::GeneralSelector &&
+        if (step.requestedFault && step.requestedFault->kind == ProtectionFaultKind::GeneralSelector &&
             protectionRedirect->target == 0x5D1) {
             // Both selector validation (RPL/null/type) and the pipelined descriptor read
             // (table limit) rejected the same selector to #GP(selector) at u5D1.
-            requestedFault.reset();
+            step.requestedFault.reset();
         }
-        if (complete || requestedFault || pendingFault) { unsupported("protection redirect overlaps completion/fault"); }
+        if (step.complete || step.requestedFault || pendingFault) { unsupported("protection redirect overlaps completion/fault"); }
         if (--protectionRedirect->remaining == 0) {
-            nextPc = protectionRedirect->target;
+            step.nextPc = protectionRedirect->target;
             protectionRedirect.reset();
-            newBranch.reset();
+            step.newBranch.reset();
         }
     }
-    if (pendingFault || requestedFault) {
-        if (requestCompletion && requestedFault && !ipWritten &&
+    if (pendingFault || step.requestedFault) {
+        if (step.requestCompletion && step.requestedFault && !ipWritten &&
             current.addressSegment == 0x34 && current.addressOffset &&
             (*current.addressOffset & 1) && operandWidth() == 16 &&
             memory.pending()) {
             // Non-REP OUTSW combines RNI with forwarded I/O write (IO_WR_FWD).
-            // With an odd 16-bit I/O port, the Harris 80C286 advances IP before
-            // the IOPL #GP(0) drains.
+            // With an odd 16-bit I/O port, the Harris 80C286 appears to advance
+            // IP before the IOPL #GP(0) drains.
             current.regs[13] = instruction.nextIp();
             current.regKnownMasks[13] = 0xFFFF;
             ipWritten = true;
@@ -1725,9 +1740,9 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
         const auto targetEntry = escalateToShutdown ? model.shutdownEntry
             : escalateToDf ? model.doubleFaultEntry
             : model.faultEntry;
-        validateFaultEntry(targetEntry, pendingFault ? &*pendingFault : &*requestedFault);
+        validateFaultEntry(targetEntry, pendingFault ? &*pendingFault : &*step.requestedFault);
         if (pendingFault) {
-            if (requestedFault) { unsupported("second fault during request drain unresolved"); }
+            if (step.requestedFault) { unsupported("second fault during request drain unresolved"); }
             if (escalateToShutdown) {
                 shutdownKeepIp = true;
                 beginEscalatedFault(restartIp, DeliveryStage::ShutdownEntering);
@@ -1740,11 +1755,11 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
                     divideErrorOrigin = false;
                 }
             }
-            nextPc = *targetEntry;
-            newBranch.reset();
+            step.nextPc = *targetEntry;
+            step.newBranch.reset();
         }
     }
-    if (divideFault) {
+    if (step.divideFault) {
         if (pendingBranch || pendingCompletion || returnAddress || memory.pending() ||
             forwardPhase != ForwardPhase::None || current.multiplyContext) {
             unsupported("divide fault overlapping other control work unresolved");
@@ -1754,9 +1769,9 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
         }
         deliveryStage = DeliveryStage::ContributoryEntering;
         divideErrorOrigin = true;
-        nextPc = *model.divideErrorEntry;
+        step.nextPc = *model.divideErrorEntry;
     }
-    if (!complete && !pendingFault && !divideFault && (pc < 0x5B9 || pc > 0x5F9) && isContributoryFaultEntry(nextPc)) {
+    if (!step.complete && !pendingFault && !step.divideFault && (pc < 0x5B9 || pc > 0x5F9) && isContributoryFaultEntry(step.nextPc)) {
         const bool protectedMode = (readSource(0x17).knownMask & 1) && (readSource(0x17).bits & 1);
         if (protectedMode) {
             if (deliveryStage == DeliveryStage::DoubleFaultDelivering) {
@@ -1765,15 +1780,15 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
                 }
                 shutdownKeepIp = divideErrorOrigin;
                 beginEscalatedFault(streaming ? reg(13) : 0, DeliveryStage::ShutdownEntering);
-                nextPc = *model.shutdownEntry;
-                newBranch.reset();
+                step.nextPc = *model.shutdownEntry;
+                step.newBranch.reset();
             } else if (deliveryStage == DeliveryStage::ContributoryDelivering) {
                 if (!model.doubleFaultEntry || *model.doubleFaultEntry >= MicrocodeSize) {
                     unsupported("double-fault entry dispatch unknown/outside ROM");
                 }
                 beginEscalatedFault(streaming ? reg(13) : 0, DeliveryStage::DoubleFaultEntering);
-                nextPc = *model.doubleFaultEntry;
-                newBranch.reset();
+                step.nextPc = *model.doubleFaultEntry;
+                step.newBranch.reset();
             } else if (deliveryStage == DeliveryStage::None || deliveryStage == DeliveryStage::BenignDelivering) {
                 deliveryStage = DeliveryStage::ContributoryEntering;
                 divideErrorOrigin = false;
@@ -1782,7 +1797,7 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
     }
     isHalted = false;
     isShutdown = false;
-    if (complete && !requestedFault) {
+    if (step.complete && !step.requestedFault) {
         previousSsInhibit = !eventDelivery && !faultDelivery && inhibitAfterSs;
         if (forwardPhase != ForwardPhase::None) { unsupported("completion with unfinished forwarding handshake"); }
         if (memory.pending()) { unsupported("completion with unconsumed memory reads"); }
@@ -1796,7 +1811,7 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
         returnAddress.reset();
         if (event) {
             std::optional<uint16_t> redirect;
-            nextPc = prepareInterrupt(*event, false, newBranch.has_value(),
+            step.nextPc = prepareInterrupt(*event, false, step.newBranch.has_value(),
                 current.multiplyContext.has_value() || current.divideContext.has_value(),
                 streaming ? reg(13) : 0, redirect);
             acceptInterrupt(*event);
@@ -1819,9 +1834,9 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
             shutdownKeepIp = false;
         }
     }
-    if (complete) {
+    if (step.complete) {
         // An instruction can finish a descriptor access without a separate
-        // FINAL_TRANSFER word. A later instruction starts a new lock group.
+        // FINAL_TRANSFER word. A later instruction will start a new lock group.
         if (current.explicitLock == true) { current.explicitLock = false; }
         sequencerFlags.prefixReadQualified = false;
         sequencerFlags.repeatRestart = false;
@@ -1829,22 +1844,22 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
         repeatExitEvent.reset();
         repeatRestartEligible.reset();
         acknowledgePhase.reset();
-        if (event == Event::Intr && !requestedFault) { acknowledgePhase = AckPhase::AwaitPreparation; }
+        if (event == Event::Intr && !step.requestedFault) { acknowledgePhase = AckPhase::AwaitPreparation; }
     }
     if (model.trace) {
-        log.push_back("COMMIT u" + hex(pc,3) + " " + annotations[pc] + (complete ? " COMPLETE" : "") +
-            (divideFault ? " DIVIDE_ERROR -> u" + hex(nextPc,3) : "") +
-            (event && !requestedFault ? (*event == Event::Nmi ? " NMI -> u" : " INTR -> u") + hex(nextPc,3) : "") +
-            (requestedFault ? std::string(" FAULT_REQUEST ") + requestedFault->reason : "") +
-            (pendingFault ? " FAULT_DISPATCH -> u" + hex(nextPc,3) : ""));
+        log.push_back("COMMIT u" + hex(pc,3) + " " + annotations[pc] + (step.complete ? " COMPLETE" : "") +
+            (step.divideFault ? " DIVIDE_ERROR -> u" + hex(step.nextPc,3) : "") +
+            (event && !step.requestedFault ? (*event == Event::Nmi ? " NMI -> u" : " INTR -> u") + hex(step.nextPc,3) : "") +
+            (step.requestedFault ? std::string(" FAULT_REQUEST ") + step.requestedFault->reason : "") +
+            (pendingFault ? " FAULT_DISPATCH -> u" + hex(step.nextPc,3) : ""));
     }
     if (model.collectCoverage) { ++visits[pc]; }
-    pc = uint16_t(nextPc);
-    pendingBranch = newBranch;
-    pendingCompletion = requestCompletion && !complete && !pendingFault && !requestedFault;
-    pendingFault = requestedFault;
-    countSample = sampledCount;
-    countSampleKnownMask = sampledCountMask;
-    return complete && !event && !requestedFault ? MicrostepResult::Completed : MicrostepResult::Advanced;
+    pc = uint16_t(step.nextPc);
+    pendingBranch = step.newBranch;
+    pendingCompletion = step.requestCompletion && !step.complete && !pendingFault && !step.requestedFault;
+    pendingFault = step.requestedFault;
+    countSample = step.sampledCount;
+    countSampleKnownMask = step.sampledCountMask;
+    return step.complete && !event && !step.requestedFault ? MicrostepResult::Completed : MicrostepResult::Advanced;
 }
 } // namespace marty::mc286
