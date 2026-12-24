@@ -7,14 +7,17 @@
 #include "MachineConfig.h"
 #include "mc286/XtceAdapter.h"
 
-enum class MachineState { Running, Stopped, BreakpointHit, OffRails, Shutdown, CpuError };
+enum class MachineState { Running, Stopped, BreakpointHit, OffRails, CpuError };
 
 class Machine {
 public:
     struct InstructionHistoryEntry { uint16_t cs, ip; std::string disassembly; };
     explicit Machine(CpuSelection = {}, MachineConfig config = {});
+    void mountFloppy(uint8_t drive, const std::filesystem::path& path);
     const MachineConfig& configuration() const { return config_; }
-    void run_for(uint64_t master_ticks);
+    unsigned cpuHz() const { return bus_.clock().busHz(); }
+    void run_for(uint64_t at_crystal_ticks);
+    void runCycles(uint64_t cycles);
     uint64_t stepInstruction();
     void resetCpu();
     void resetMachine();
@@ -70,7 +73,7 @@ private:
     std::array<uint16_t, 32> display_registers_{};
     uint64_t last_pit_ticks_ = 0;
     uint64_t cycles_before_reset_ = 0, instructions_before_reset_ = 0;
-    unsigned master_remainder_ = 0;
+    unsigned at_crystal_remainder_ = 0;
     std::optional<std::pair<uint16_t,uint16_t>> breakpoint_;
     bool rearm_breakpoint_ = false;
     std::optional<uint8_t> software_interrupt_;

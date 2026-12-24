@@ -38,6 +38,25 @@ Memory::Memory(const uint32_t conventional_kib, const uint32_t extended_kib)
     for (auto& lane : ram_) {
         lane.resize(ram_end / 2);
     }
+    updateDirectRam();
+}
+
+void Memory::updateDirectRam() {
+    for (uint32_t i = 0; i < direct_ram_.size(); ++i) {
+        const uint32_t base = i << 16;
+        direct_ram_[i] = isRam(base) && isRam(base | 0xffff);
+    }
+
+    // Any overlap, even a single chip, needs normal per-lane decoding.
+    for (const auto& bank : roms_) {
+        for (const auto& mapping : bank) {
+            // Chip indices count words, so each range contains 2^15 entries.
+            const auto last = mapping.first_word + mapping.chip->size() - 1;
+            for (auto i = mapping.first_word >> 15; i <= (last >> 15); ++i) {
+                direct_ram_[i] = false;
+            }
+        }
+    }
 }
 
 void Memory::clearRam() {
@@ -138,4 +157,5 @@ void Memory::install(const uint32_t base, Chips chips, const RomKind kind, const
         if (mirror && *mirror != base) { map(*mirror + offset); }
     }
     roms_.swap(next);
+    updateDirectRam();
 }

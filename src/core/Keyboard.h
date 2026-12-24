@@ -4,7 +4,6 @@
 
 #include <cstdint>
 #include <deque>
-#include <optional>
 #include <utility>
 
 // AT keyboard controller and a 101/102-key enhanced keyboard.
@@ -17,11 +16,12 @@ public:
         bool operator==(const Key&) const = default;
     };
 
-    void reset() { *this = Keyboard{}; }
+    explicit Keyboard(unsigned bus_hz) : bus_hz_(bus_hz) {}
+    void reset() { *this = Keyboard{bus_hz_}; }
 
     uint8_t status() const {
         return 0x10 | (command_byte_ & 0x04) | (command_write_ ? 8 : 0) |
-               (busy_ticks_ ? 2 : 0) | (output_ ? 1 : 0);
+               (busy_ticks_ ? 2 : 0) | (output_full_ ? 1 : 0);
     }
 
     void write(bool command, uint8_t value) {
@@ -32,7 +32,7 @@ public:
         command_write_ = command;
         input_ = value;
         // Give firmware time to observe the input-buffer-full bit before consuming the byte.
-        busy_ticks_ = 128;
+        busy_ticks_ = 27 * (bus_hz_ / 1'000'000); // About 27 microseconds.
     }
 
     void tick() {
@@ -49,32 +49,47 @@ public:
                 emitKey(repeat_key_, true);
             }
             // The rate byte encodes a period of (8 + A) * 2^B / 240 seconds.
-            repeat_ticks_ = (kBusHz / 240) * (8 + (rate_ & 7)) * (1u << ((rate_ >> 3) & 3));
+            repeat_ticks_ = bus_hz_ * (8 + (rate_ & 7)) * (1u << ((rate_ >> 3) & 3)) / 240;
         }
 
-        if (!output_ && !replies_.empty()) {
+        if (output_full_) {
+            return;
+        }
+
+        if (!replies_.empty()) {
             output_ = replies_.front();
             replies_.pop_front();
-        } else if (!output_ && !(command_byte_ & 0x10) && !scan_codes_.empty()) {
-            output_ = scan_codes_.front();
+            output_full_ = true;
+        } else if (!(command_byte_ & 0x10) && !scan_codes_.empty()) {
+            auto& scan = scan_codes_.front();
+            if (--scan.ticks) {
+                return;
+            }
+
+            output_ = scan.byte;
             scan_codes_.pop_front();
+            output_full_ = true;
         }
     }
 
-    bool interruptPending() const { return output_.has_value() && (command_byte_ & 1); }
+    bool interruptPending() const {
+        return output_full_ && (command_byte_ & 1);
+    }
+
     bool a20Enabled() const { return (output_port_ & kGateA20) != 0; }
 
     bool takeCpuResetRequest() { return std::exchange(cpu_reset_requested_, false); }
 
     uint8_t readData() {
-        const auto value = output_.value_or(0xff);
-        output_.reset();
-        return value;
+        // An IRQ1 hook and the BIOS can both read port 60h for the same key.
+        // A read clears OBF and IRQ1, but the data stays latched until replaced.
+        output_full_ = false;
+        return output_;
     }
 
     void enqueueScanCode(uint8_t code) {
         if (scanning_ && code) {
-            scan_codes_.push_back(code);
+            queueScanCode(code);
         }
     }
 
@@ -116,7 +131,7 @@ public:
                 case 0x58: case 0x77: case 0x7e: return; // Lock keys
             }
             repeat_key_ = key;
-            repeat_ticks_ = (kBusHz / 4) * (1 + ((rate_ >> 5) & 3));
+            repeat_ticks_ = (bus_hz_ / 4) * (1 + ((rate_ >> 5) & 3));
         }
     }
 
@@ -151,6 +166,18 @@ private:
         return byte;
     }
 
+    struct ScanCode {
+        uint8_t byte;
+        unsigned ticks;
+    };
+
+    void queueScanCode(uint8_t byte, unsigned frames = 1) {
+        // An AT keyboard clocks 11 bits per frame. Model a 12.5 kHz clock
+        // and pause transmission while the controller inhibits the keyboard.
+        const unsigned frame_ticks = 11 * bus_hz_ / 12'500;
+        scan_codes_.push_back({byte, frames * frame_ticks});
+    }
+
     void emitKey(Key key, bool pressed) {
         // Encode a complete key event before adding it to the host output queue.
         // Both native set 1 and the controller's optional translation consume F0 break prefixes.
@@ -162,10 +189,13 @@ private:
                     return;
                 }
                 byte = translate(byte) | (release ? 0x80 : 0);
-                release = false;
             }
-            scan_codes_.push_back(byte);
+
+            // A translated break still takes two frames on the wire (F0, code).
+            queueScanCode(byte, release ? 2 : 1);
+            release = false;
         };
+
         auto part = [&](uint8_t prefix, uint8_t code, bool down) {
             if (prefix) {
                 send(prefix);
@@ -256,7 +286,7 @@ private:
             case 0xd0:
                 // The command has consumed the input byte. Sample OBF before queuing this reply.
                 replies_.push_back((output_port_ & ~(kOutputBufferFull | kInputBufferEmpty)) |
-                                   kInputBufferEmpty | (output_ ? kOutputBufferFull : 0));
+                                   kInputBufferEmpty | (output_full_ ? kOutputBufferFull : 0));
                 break;
             case 0xd1:
                 data_destination_ = DataDestination::OutputPort;
@@ -334,13 +364,15 @@ private:
     uint8_t keyboard_parameter_ = 0;
     uint8_t scan_set_ = 2;
     uint8_t rate_ = 0x2b;
-    static constexpr unsigned kBusHz = 14318180 / 3;
+    unsigned bus_hz_;
     unsigned repeat_ticks_ = 0;
     Key repeat_key_{};
     uint8_t modifiers_ = 0;
     uint8_t print_modifiers_ = 0;
     bool scanning_ = true;
-    std::optional<uint8_t> output_;
+
+    uint8_t output_ = 0xff;
+    bool output_full_ = false;
     std::deque<uint8_t> replies_;
-    std::deque<uint8_t> scan_codes_;
+    std::deque<ScanCode> scan_codes_;
 };

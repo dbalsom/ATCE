@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <format>
 #include <fstream>
-#include <limits>
 
 namespace {
 std::string pathLabel(const std::filesystem::path& path) {
@@ -30,7 +29,8 @@ std::vector<uint8_t> readImage(const std::filesystem::path& path, size_t max_byt
 } // namespace
 
 Machine::Machine(CpuSelection, MachineConfig config)
-    : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib, config_.video) {
+    : config_(std::move(config)), bus_(config_.conventional_kib, config_.extended_kib, config_.video, config_.serial,
+                                      config_.floppy_types, config_.at_crystal) {
     if (!config_.bios.empty()) {
         bus_.loadBios(readImage(config_.bios, 65536), config_.bios_address);
     } else if (!config_.bios_even.empty()) {
@@ -66,17 +66,31 @@ Machine::Machine(CpuSelection, MachineConfig config)
         }
     }
     resetMachine();
-    if (!config_.floppy0.empty()) {
-        bus_.fdc()->loadDisk(0, readImage(config_.floppy0, std::numeric_limits<size_t>::max()), true);
+    for (uint8_t i = 0; i < config_.floppy.size(); ++i) {
+        if (!config_.floppy[i].empty()) { mountFloppy(i, config_.floppy[i]); }
     }
     bus_.rtc().attachBackingFile(config_.nvram);
+    bus_.rtc().configureFloppyDrives(config_.floppy_types);
+}
+
+void Machine::mountFloppy(uint8_t drive, const std::filesystem::path& path) {
+    auto& fdc = *bus_.fdc();
+    const auto type = fdc.driveType(drive);
+    if (type == FloppyDriveType::None) {
+        throw std::runtime_error(std::format("Floppy drive {}: is disabled", char('A' + drive)));
+    }
+    const auto image = readImage(path, 1440 * 1024);
+    if (!fdc.loadDisk(drive, image, true)) {
+        throw std::runtime_error(std::format("{} ({} bytes) is not a supported raw image for drive {}: ({})",
+                                             pathLabel(path), image.size(), char('A' + drive), floppyDriveLabel(type)));
+    }
 }
 
 void Machine::resetCpu() {
     cpu_.reset();
     cycles_before_reset_ = instructions_before_reset_ = 0;
     state_ = MachineState::Stopped;
-    suspicious_count_ = master_remainder_ = 0;
+    suspicious_count_ = at_crystal_remainder_ = 0;
     history_.clear();
     clearCycleLog();
     error_.clear();
@@ -91,7 +105,10 @@ void Machine::resetMachine() {
 }
 
 void Machine::run() {
-    if (state_ == MachineState::CpuError || state_ == MachineState::Shutdown) { return; }
+    if (state_ == MachineState::CpuError) {
+        return;
+    }
+
     if (cpu_.breakpointHit()) {
         cpu_.clearBreakpoint();
         rearm_breakpoint_ = breakpoint_.has_value();
@@ -113,12 +130,16 @@ void Machine::clearBreakpoint() {
 
 std::string Machine::getStateString() const {
     switch (state_) {
-        case MachineState::Running: return "Running";
-        case MachineState::Stopped: return "Stopped";
-        case MachineState::BreakpointHit: return "Breakpoint hit";
-        case MachineState::OffRails: return "Off rails";
-        case MachineState::Shutdown: return "286 shutdown";
-        case MachineState::CpuError: return error_;
+        case MachineState::Running:
+            return "Running";
+        case MachineState::Stopped:
+            return "Stopped";
+        case MachineState::BreakpointHit:
+            return "Breakpoint hit";
+        case MachineState::OffRails:
+            return "Off rails";
+        case MachineState::CpuError:
+            return error_;
     }
     return {};
 }
@@ -212,8 +233,11 @@ bool Machine::tick() {
         return true;
     }
 
-    if (cpu_.breakpointHit()) { state_ = MachineState::BreakpointHit; return false; }
-    if (cpu_.shutdown()) { state_ = MachineState::Shutdown; return false; }
+    if (cpu_.breakpointHit()) {
+        state_ = MachineState::BreakpointHit;
+        return false;
+    }
+
     if (before_issue && (cpu_.executionUnit().executing() || instructionCount() != retired)) {
         if (rearm_breakpoint_) {
             cpu_.setBreakpoint(breakpoint_->first, breakpoint_->second);
@@ -225,11 +249,22 @@ bool Machine::tick() {
     return true;
 }
 
-void Machine::run_for(uint64_t ticks) {
-    if (state_ == MachineState::Shutdown || state_ == MachineState::CpuError) { return; }
-    const auto cycles = ticks / 3 + (ticks % 3 + master_remainder_) / 3;
-    master_remainder_ = unsigned((ticks % 3 + master_remainder_) % 3);
-    for (uint64_t i = 0; i < cycles; ++i) { if (!tick()) { break; } }
+void Machine::run_for(uint64_t at_crystal_ticks) {
+    const unsigned partial = unsigned(at_crystal_ticks % AtClock::kDivider) + at_crystal_remainder_;
+    at_crystal_remainder_ = partial % AtClock::kDivider;
+    runCycles(at_crystal_ticks / AtClock::kDivider + partial / AtClock::kDivider);
+}
+
+void Machine::runCycles(uint64_t cycles) {
+    if (state_ == MachineState::CpuError) {
+        return;
+    }
+
+    for (uint64_t i = 0; i < cycles; ++i) {
+        if (!tick()) {
+            break;
+        }
+    }
 }
 
 uint64_t Machine::stepInstruction() {

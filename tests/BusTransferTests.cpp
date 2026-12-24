@@ -77,6 +77,15 @@ static void nativeMemory() {
 
     const auto last_rom_byte = bus.peek(0xffffff);
 
+    // An odd ROM byte in an otherwise ordinary RAM page shadows just D15..8.
+    bus.memory().mountRom(0x20001, std::array<uint8_t, 1>{0xab});
+    bus.startAccess(0x20000, BusStatus::MemoryWrite, 2);
+    bus.driveWriteData(0x1234);
+    bus.writeTransfer(0x20000, 0x1234, 2, BusStatus::MemoryWrite);
+    bus.startAccess(0x20000, BusStatus::InstructionFetch, 2);
+    require(bus.readTransfer(0x20000, 2, BusStatus::InstructionFetch) == 0xab34 &&
+            bus.memory().readRam(0x20001) == 0, "partial ROM overlay prevents direct word access on either lane");
+
     splitWord(bus, 0x101, 0x6e2f);
     require(bus.peek(0x101) == 0x2f && bus.peek(0x102) == 0x6e, "unaligned word across two RAM rows");
 
@@ -177,7 +186,7 @@ static void ioPortDecoding() {
     require(read(0x0021) == 0x5a, "primary PIC ignores A1-A4 and A10-A15");
 
     write(0x046e, 0xaa);
-    ticks(bus, 128);
+    ticks(bus, bus.clock().busHz() / 1'000'000 * 27);
     require((read(0x0064) & 1) && read(0x046a) == 0x55, "8042 status and data mirrors share the output buffer");
 
     write(0x046f, 3);
@@ -188,8 +197,8 @@ static void ioPortDecoding() {
     require(read(0x07d5) == 0x52 && read(0x03b5) == 0xff, "color CRTC decodes ten address bits");
     write(0x03c2, 0);
     require(read(0x03b5) == 0x52 && read(0x03d5) == 0xff, "misc output selects the monochrome CRTC");
-    require(read(0x03f4) != 0xff && read(0x03e4) == 0xff && read(0x03fc) == 0xff &&
-            read(0x07f4) == 0xff, "only the primary diskette range selects the FDC");
+    require(read(0x03f4) != 0xff && read(0x03e4) == 0xff && read(0x03fc) == 0 &&
+            read(0x07f4) == 0xff, "the primary diskette range ends before COM1 modem control");
 }
 
 static void initPicCascade(Bus& bus, uint8_t secondary_mask) {
@@ -463,8 +472,8 @@ static void floppyMediaDetection() {
             writePort(bus, 0x3f5, byte);
         }
     };
-    const auto readId = [&] {
-        command({0x4a, 0});
+    const auto readId = [&](uint8_t drive = 0) {
+        command({0x4a, drive});
         require(bus.fdc()->pollIrq(), "READ ID signals IRQ6 when its result is ready");
         std::array<uint8_t, 7> result{};
         for (auto& byte : result) {
@@ -507,13 +516,45 @@ static void floppyMediaDetection() {
     command({0x08});
     require(readPort(bus, 0x3f5) == 0x20 && readPort(bus, 0x3f5) == 0,
             "recalibration reports seek end at cylinder zero");
+    const std::vector<uint8_t> image720(720 * 1024);
+    require(!bus.fdc()->loadDisk(0, image720) && bus.fdc()->hasDisk(0),
+            "5.25-inch drive rejects 3.5-inch media without ejecting");
+    require(bus.fdc()->loadDisk(1, image720, true), "mount 720 KB disk in B");
+    require(!(readPort(bus, 0x3f7) & 0x80), "loading B does not change A");
+    writePort(bus, 0x3f2, 0x3d);
+    require(readPort(bus, 0x3f7) & 0x80, "drive B has its own change line");
+    writePort(bus, 0x3f7, 2);
+    require(readId(1)[0] == 1, "250 kbit/s reads double-density 3.5-inch media in B");
+    command({0x0f, 1, 5});
+    bus.fdc()->tick();
+    command({0x08});
+    require(readPort(bus, 0x3f5) == 0x21 && readPort(bus, 0x3f5) == 5 && readId(1)[3] == 5,
+            "B advances by one track per step");
+    require(!(readPort(bus, 0x3f7) & 0x80), "B clears its own change line");
+    writePort(bus, 0x3f7, 3);
+    require(readId(1)[1] == 1, "reserved AT rate cannot read a sector ID");
+    writePort(bus, 0x3f2, 0x3c);
+    writePort(bus, 0x3f7, 1);
+    require(readId()[3] == 0, "switching drives preserves the head position of A");
     bus.fdc()->ejectDisk(0);
     require(readPort(bus, 0x3f7) & 0x80, "ejecting a disk asserts disk change");
-    require(bus.fdc()->loadDisk(0, std::vector<uint8_t>(720 * 1024)), "mount 720 KB disk");
-    writePort(bus, 0x3f7, 2);
-    require(readId()[0] == 0, "250 kbit/s reads double-density 3.5-inch media");
-    writePort(bus, 0x3f7, 3);
-    require(readId()[1] == 1, "reserved AT rate cannot read a sector ID");
+    require(bus.fdc()->isWriteProtected(1), "ejecting A preserves B");
+
+    FDC dd({FloppyDriveType::K360, FloppyDriveType::K720});
+    require(dd.loadDisk(0, std::vector<uint8_t>(360 * 1024)) && dd.loadDisk(1, image720), "DD drives accept DD disks");
+    require(!dd.loadDisk(0, std::vector<uint8_t>(1200 * 1024)) &&
+            !dd.loadDisk(1, std::vector<uint8_t>(1440 * 1024)), "DD drives reject HD disks");
+    dd.writeIO(PORT_DOR, 0x1c);
+    dd.writeIO(PORT_CCR, 2);
+    for (uint8_t data : {0x0f, 0, 3}) { dd.writeIO(PORT_DATA, data); }
+    dd.tick();
+    dd.writeIO(PORT_DATA, 0x08);
+    dd.readIO(PORT_DATA);
+    dd.readIO(PORT_DATA);
+    dd.writeIO(PORT_DATA, 0x4a);
+    dd.writeIO(PORT_DATA, 0);
+    require(dd.readIO(PORT_DATA) == 0 && dd.readIO(PORT_DATA) == 0 &&
+            dd.readIO(PORT_DATA) == 0 && dd.readIO(PORT_DATA) == 3, "360 KB drive single-steps at 250 kbit/s");
 }
 
 static void floppyDmaCascade() {
@@ -538,6 +579,8 @@ static void floppyDmaCascade() {
     ticks(bus, 40);
     require((readPort(bus, 0xd0) & 0x10) && bus.dmac()->getAddress(2) == 0xff00,
             "primary HRQ reaches masked channel 4 without consuming floppy data");
+    require(bus.fdc()->loadDisk(1, std::vector<uint8_t>(1440 * 1024), true), "mount B while A awaits DMA");
+    writePort(bus, 0x3f2, 0x3d); // Select B but leave both motors running.
     writePort(bus, 0xd6, 0xc0);
     writePort(bus, 0xd4, 0);
     writePort(bus, 0xd2, 5);
@@ -548,7 +591,7 @@ static void floppyDmaCascade() {
     ticks(bus, 9000);
     require(bus.secondaryDmac()->getAddress(1) == 1, "word channel proceeds after the primary releases HRQ");
     require(bus.peek(0x12ff00) == 0x36 && bus.peek(0x1200ff) == 0xa5 && bus.peek(0x2ff00) == 0,
-            "floppy DMA uses 24-bit addressing and wraps inside its 64 KiB page");
+            "DMA remains on A and wraps within its 24-bit address page when B is selected");
     require((readPort(bus, 0x08) & 4) && (bus.getIRQLines() & 0x40), "floppy receives terminal count and raises IRQ6");
     require(bus.secondaryDmac()->getAddress(0) == 0 && !(readPort(bus, 0xd0) & 0x11),
             "cascade acknowledges the primary without advancing channel 4 or setting its terminal count");
@@ -562,7 +605,7 @@ static void refreshWithDmaMasked() {
     writePort(bus, 0x8f, 0xab);
     const auto initial = readPort(bus, 0x61) & 0x10;
     unsigned rows = 0;
-    for (unsigned clock = 0; clock < 30000 && rows < 257; ++clock) {
+    for (unsigned clock = 0; clock < bus.clock().busHz() / 200 && rows < 257; ++clock) {
         bus.tick();
         if (bus.getBusOperation() == BusStatus::MemoryRead) {
             require(bus.getDMAAddress() == (0xab0000u | (rows & 0xff)),
@@ -623,8 +666,8 @@ static void resetAndDma() {
         "conversion resumes after DMA releases the bus");
 }
 
-static void keyboardController() {
-    Bus bus;
+static void keyboardController(AtCrystal crystal) {
+    Bus bus(Memory::kMaxConventionalKiB, Memory::kMaxExtendedKiB, {}, {}, kDefaultFloppyDrives, crystal);
     bus.reset();
     auto read = [&](unsigned port) {
         bus.startAccess(port, BusStatus::IoRead, 1);
@@ -634,7 +677,7 @@ static void keyboardController() {
         bus.startAccess(port, BusStatus::IoWrite, 1);
         bus.writeTransfer(port, value, 1, BusStatus::IoWrite);
         require(read(0x64) & 2, "8042 input is busy after a host write");
-        ticks(bus, 128);
+        ticks(bus, bus.clock().busHz() / 1'000'000 * 27);
         require(!(read(0x64) & 2), "8042 consumed the host write");
     };
 
@@ -668,13 +711,19 @@ static void keyboardController() {
     write(0x60, 0x45);
     write(0x64, 0x20);
     require(read(0x60) == 0x45, "controller command byte round trip");
+
     write(0x64, 0xad);
+    const unsigned frame = 880 * (bus.clock().busHz() / 1'000'000); // 11 bits at 12.5 kHz
     bus.enqueueScanCode(0x1e);
-    ticks(bus, 2);
+    ticks(bus, frame);
     require(!(read(0x64) & 1), "disabled keyboard interface holds scan codes");
+
     write(0x64, 0xae);
+    require(!(read(0x64) & 1), "enabling the keyboard starts a serial transfer");
+    ticks(bus, frame);
     require((bus.pic()->getIRQLines() & 2) && read(0x60) == 0x1e, "scan code asserts IRQ1");
     require(!(bus.pic()->getIRQLines() & 2), "reading keyboard data clears IRQ1");
+
     write(0x60, 0xff);
     require(read(0x60) == 0xfa, "keyboard acknowledges reset");
     ticks(bus, 1);
@@ -682,12 +731,19 @@ static void keyboardController() {
 
     auto expectBytes = [&](std::initializer_list<unsigned> bytes) {
         for (const auto byte : bytes) {
-            ticks(bus, 1);
+            // A translated break consumes two keyboard frames. Controller
+            // replies can already be available when the command completes.
+            for (unsigned i = 0; i < 2 * frame && !(read(0x64) & 1); ++i) {
+                bus.tick();
+            }
+
             require((read(0x64) & 1) && read(0x60) == byte, "enhanced keyboard output byte");
         }
-        ticks(bus, 1);
+
+        ticks(bus, 2 * frame);
         require(!(read(0x64) & 1), "enhanced keyboard sequence complete");
     };
+
     auto tap = [&](SDL_Scancode key) {
         bus.keyEvent(keyboardKey(key), true);
         bus.keyEvent(keyboardKey(key), false);
@@ -723,7 +779,25 @@ static void keyboardController() {
     expectBytes({0x38, 0x54, 0xd4, 0xb8});
 
     sendKeyCombination(bus, held, {SDL_SCANCODE_LALT, SDL_SCANCODE_TAB});
-    expectBytes({0x38, 0x0f, 0x8f, 0xb8});
+
+    // Windows 3.1's DOS prompt hooks IRQ1 and reads port 60h before
+    // chaining to the BIOS, which reads the same scan code a second time.
+    unsigned elapsed = 0;
+    for (const auto byte : {0x38, 0x0f, 0x8f, 0xb8}) {
+        ticks(bus, (byte & 0x80 ? 2 : 1) * frame - elapsed - 1);
+        require(!(read(0x64) & 1), "no output until the scan code has arrived");
+
+        bus.tick();
+        require((read(0x64) & 1) && (bus.pic()->getIRQLines() & 2), "each scan code asserts IRQ1");
+
+        ticks(bus, frame);
+        require(read(0x60) == byte, "IRQ1 hook reads the expected Alt+Tab byte");
+
+        elapsed = frame / 8;
+        ticks(bus, elapsed);
+        require(!(read(0x64) & 1) && !(bus.pic()->getIRQLines() & 2), "hook clears OBF and IRQ1");
+        require(read(0x60) == byte, "chained BIOS handler sees the same latched byte");
+    }
 
     sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_ESCAPE});
     expectBytes({0x1d, 0x01, 0x81, 0x9d});
@@ -733,11 +807,45 @@ static void keyboardController() {
     expectBytes({0x1d});
     sendKeyCombination(bus, held, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_PAUSE});
     expectBytes({0xe0, 0x46, 0xe0, 0xc6});
+    held[SDL_SCANCODE_LCTRL] = false;
     bus.keyEvent(keyboardKey(SDL_SCANCODE_LCTRL), false);
     expectBytes({0x9d});
 
+    // SDL released Shift before focus loss, leaving a regular key and right Alt down.
+    for (auto key : {SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RALT, SDL_SCANCODE_A}) {
+        held[key] = true;
+        bus.keyEvent(keyboardKey(key), true);
+    }
+
+    held[SDL_SCANCODE_LSHIFT] = false;
+    bus.keyEvent(keyboardKey(SDL_SCANCODE_LSHIFT), false);
+    releaseHeldKeys(bus, held);
+    require(held == decltype(held){}, "focus loss clears guest key tracking");
+    releaseHeldKeys(bus, held);
+    expectBytes({0x2a, 0xe0, 0x38, 0x1e, 0xaa, 0x9e, 0xe0, 0xb8});
+
+    // Simulate Alt being stuck in the guest after the frontend lost track of it.
+    bus.keyEvent(keyboardKey(SDL_SCANCODE_LALT), true);
+    for (auto key : {SDL_SCANCODE_RCTRL, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_A, SDL_SCANCODE_UP}) {
+        held[key] = true;
+        bus.keyEvent(keyboardKey(key), true);
+    }
+
+    expectBytes({0x38, 0xe0, 0x1d, 0x2a, 0x1e, 0xe0, 0x48});
+    resetGuestKeyboard(bus, held);
+    require(held == decltype(held){}, "Reset Keyboard clears frontend key tracking");
+    expectBytes({0x9e, 0xe0, 0xc8, 0xaa, 0xb6, 0x9d, 0xe0, 0x9d, 0xb8, 0xe0, 0xb8});
+
+    ticks(bus, bus.clock().busHz() / 2);
+    require(!(read(0x64) & 1), "Reset Keyboard stops typematic repeat");
+
+    tap(SDL_SCANCODE_PRINTSCREEN);
+    expectBytes({0xe0, 0x2a, 0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xaa});
+
     write(0x64, 0x60);
     write(0x60, 0x05); // Disable controller translation.
+    resetGuestKeyboard(bus, held);
+    expectBytes({0xf0, 0x12, 0xf0, 0x59, 0xf0, 0x14, 0xe0, 0xf0, 0x14, 0xf0, 0x11, 0xe0, 0xf0, 0x11});
     write(0x60, 0xf2);
     expectBytes({0xfa, 0xab, 0x83});
     tap(SDL_SCANCODE_UP);
@@ -775,7 +883,8 @@ static void postCard() {
 }
 
 int main() {
-    keyboardController();
+    keyboardController(AtCrystal::MHz12);
+    keyboardController(AtCrystal::MHz16);
     systemControlPortB();
     postCard();
 

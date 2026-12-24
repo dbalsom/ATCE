@@ -2,6 +2,8 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
+#include "FloppyConfig.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -23,6 +25,7 @@ public:
     RTC& operator=(const RTC&) = delete;
 
     void attachBackingFile(const std::filesystem::path& path);
+    void configureFloppyDrives(FloppyDriveTypes types);
     void reset();
 
     // The low six address bits select the RTC or CMOS byte for the next read or write.
@@ -49,6 +52,7 @@ private:
     static constexpr unsigned kMonth = 0x08;
     static constexpr unsigned kYear = 0x09;
     static constexpr unsigned kA = 0x0a, kB = 0x0b, kC = 0x0c, kD = 0x0d;
+    static constexpr unsigned kShutdownStatus = 0x0f;
     static constexpr unsigned kBiosCentury = 0x32;
 
     // RTC register masks and field values.

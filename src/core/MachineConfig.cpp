@@ -3,6 +3,7 @@
 #include "MachineConfig.h"
 #include "../third_party/tomlplusplus/toml.hpp"
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <stdexcept>
@@ -68,10 +69,49 @@ MachineConfig readConfig(const fs::path& file) {
     std::ifstream input(file, std::ios::binary);
     if (!input) { throw std::runtime_error("cannot open configuration file"); }
     const auto root = toml::parse(input);
-    asTable(root, "configuration", {"bios", "rom", "storage", "memory", "video"});
+    asTable(root, "configuration", {"clock", "bios", "rom", "storage", "memory", "video", "serial"});
 
     MachineConfig config;
     const auto directory = file.parent_path();
+
+    if (const auto* node = root.get("clock")) {
+        const auto& table = asTable(*node, "clock", {"at_crystal_mhz"});
+        if (const auto* crystal = table.get("at_crystal_mhz")) {
+            const auto* value = crystal->as_integer();
+            if (!value || (value->get() != 12 && value->get() != 16)) {
+                throw std::runtime_error("clock.at_crystal_mhz must be the integer 12 or 16");
+            }
+            config.at_crystal = static_cast<AtCrystal>(value->get());
+        }
+    }
+
+    if (const auto* node = root.get("serial")) {
+        const auto& table = asTable(*node, "serial", {"mouse", "mouse_speed"});
+
+        if (const auto* mouse = table.get("mouse")) {
+            const auto name = mouse->value<std::string_view>();
+
+            if (name == "com1") {
+                config.serial.mouse_port = 0;
+            } else if (name == "com2") {
+                config.serial.mouse_port = 1;
+            } else if (name == "none") {
+                config.serial.mouse_port.reset();
+            } else {
+                throw std::runtime_error("serial.mouse must be 'com1', 'com2' or 'none'");
+            }
+        }
+
+        if (const auto* speed = table.get("mouse_speed")) {
+            const auto value = speed->value<double>();
+
+            if (!speed->is_number() || !value || !std::isfinite(*value) || *value < 0.01) {
+                throw std::runtime_error("serial.mouse_speed must be a finite number of at least 0.01");
+            }
+
+            config.serial.mouse_speed = *value;
+        }
+    }
 
     if (const auto* node = root.get("video")) {
         const auto& table = asTable(*node, "video", {"adapter", "ega_switches", "rom"});
@@ -148,8 +188,24 @@ MachineConfig readConfig(const fs::path& file) {
     }
 
     if (const auto* node = root.get("storage")) {
-        const auto& table = asTable(*node, "storage", {"floppy0", "nvram", "device0_vhd", "device1_vhd"});
-        config.floppy0 = readPath(table, "floppy0", directory);
+        const auto& table = asTable(*node, "storage", {"floppy0", "floppy1", "floppy0_type", "floppy1_type",
+                                                      "nvram", "device0_vhd", "device1_vhd"});
+        for (size_t i = 0; i < config.floppy.size(); ++i) {
+            const auto key = std::format("floppy{}", i);
+            config.floppy[i] = readPath(table, key, directory);
+            if (const auto* type = table.get(key + "_type")) {
+                const auto name = type->value<std::string_view>();
+                if (name == "360k") { config.floppy_types[i] = FloppyDriveType::K360; }
+                else if (name == "1.2m") { config.floppy_types[i] = FloppyDriveType::M1200; }
+                else if (name == "720k") { config.floppy_types[i] = FloppyDriveType::K720; }
+                else if (name == "1.44m") { config.floppy_types[i] = FloppyDriveType::M1440; }
+                else if (name == "none") { config.floppy_types[i] = FloppyDriveType::None; }
+                else {
+                    throw std::runtime_error(std::format(
+                        "storage.{}_type must be '360k', '1.2m', '720k', '1.44m' or 'none'", key));
+                }
+            }
+        }
         config.nvram = readPath(table, "nvram", directory);
         config.device_vhd[0] = readPath(table, "device0_vhd", directory);
         config.device_vhd[1] = readPath(table, "device1_vhd", directory);

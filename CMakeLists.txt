@@ -85,7 +85,7 @@ endif()
 add_subdirectory(src/core)
 add_subdirectory(src/frontend)
 add_subdirectory(src/gui)
-target_link_libraries(${EXECUTABLE_NAME} PRIVATE xtce_core)
+target_link_libraries(${EXECUTABLE_NAME} PRIVATE atce_core)
 
 if(XTCE_BUILD_TESTS)
     add_subdirectory(tests)

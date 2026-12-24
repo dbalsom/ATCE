@@ -1,6 +1,11 @@
 # Copy to atce.toml or select this file with --config. Relative paths start
 # in this file's directory. Uncomment the settings you want to use.
 
+[clock]
+# The CPU and bus run at half this frequency. Choose 16 (8 MHz, default)
+# or 12 (6 MHz). OSC stays at 14.31818 MHz and drives the PIT through a /12 divider.
+at_crystal_mhz = 16
+
 [bios]
 # Supply your own AT system BIOS. For a linear image:
 path = 'roms/system.bin'
@@ -20,6 +25,12 @@ adapter = 'vga'
 # rom = 'roms/vga.bin'
 # For EGA, 0b1001 selects an enhanced color display with 350-line text.
 # ega_switches = 0b1001
+
+[serial]
+# The two 16550A ports are always present. Attach a Microsoft serial mouse
+# to 'com1' or 'com2', or choose 'none' to leave both ports free.
+mouse = 'com2'
+mouse_speed = 1.0
 
 # Use the XTIDE Universal BIOS for the primary IDE controller.
 # Remove this entry to use the system BIOS alone.
@@ -41,8 +52,12 @@ conventional_kib = 640
 extended_kib = 15232
 
 [storage]
-# Optional raw floppy image in drive A, mounted write-protected.
+# Drive types for A and B: '360k', '1.2m', '720k', '1.44m' or 'none'.
+floppy0_type = '1.2m'
+floppy1_type = '1.44m'
+# Optional raw floppy images, initially write-protected.
 # floppy0 = 'disks/boot.img'
+# floppy1 = 'disks/data.img'
 
 # Optional 64-byte RTC/CMOS image. Created on first use.
 # nvram = 'state/at.nvram'

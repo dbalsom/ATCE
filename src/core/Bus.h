@@ -14,6 +14,7 @@
 #include "Log.h"
 #include "cpu_types.h"
 
+#include "AtClock.h"
 #include "Memory.h"
 #include "Dmac.h"
 #include "Fdc.h"
@@ -22,6 +23,7 @@
 #include "Pic.h"
 #include "Pit.h"
 #include "Rtc.h"
+#include "Serial.h"
 #include "vga/Vga.h"
 
 class Bus
@@ -52,11 +54,15 @@ public:
     };
     const DataBus& dataBus() const { return data_bus_; }
     std::optional<uint8_t> postCode() const { return post_code_; }
+    [[nodiscard]] const AtClock& clock() const { return clock_; }
 
     explicit Bus(const uint32_t conventional_kib = Memory::kMaxConventionalKiB,
                  const uint32_t extended_kib = Memory::kMaxExtendedKiB,
-                 VideoConfig video = {})
-        : memory_(conventional_kib, extended_kib), vga_(video), ide_(14318180 / 3) {
+                 VideoConfig video = {}, xtce::SerialConfig serial = {},
+                 FloppyDriveTypes floppy_types = kDefaultFloppyDrives,
+                 AtCrystal crystal = AtClock::kDefaultCrystal)
+        : clock_(crystal), memory_(conventional_kib, extended_kib), vga_(video), ide_(clock_.busHz()),
+          serial_(serial), fdc_(floppy_types), kb_(clock_.busHz()) {
         pit_.setGate(0, true);
         pit_.setGate(1, true);
         // Wire DMAC & PIC to the FDC so it can perform DMA and execute interrupts.
@@ -79,6 +85,7 @@ public:
     RTC& rtc() { return rtc_; }
     PIT* pit() { return &pit_; }
     IdeController& ide() { return ide_; }
+    xtce::SerialController& serial() { return serial_; }
     FDC* fdc() { return &fdc_; }
     DMAC* dmac() { return &dmac_; }
     DMAC* secondaryDmac() { return &secondary_dmac_; }
@@ -100,7 +107,20 @@ public:
 
     void keyEvent(Keyboard::Key key, bool pressed) { kb_.keyEvent(key, pressed); }
     void enqueueScanCode(const uint8_t scancode) { kb_.enqueueScanCode(scancode); }
-    bool takeCpuResetRequest() { return kb_.takeCpuResetRequest(); }
+
+    bool takeCpuResetRequest() {
+        const bool keyboard_reset = kb_.takeCpuResetRequest();
+
+        // The 286 drives A1 low for SHUTDOWN and high for ordinary HLT.
+        // Wait until READY ends the status cycle before pulsing CPU RESET.
+        // The shutdown decoder is type-2 sheet 21 of the 5170 Technical Reference.
+        if (bus_status_ == BusStatus::Halt && passive_or_halt_ && !(address_ & 2)) {
+            bus_status_ = BusStatus::Passive;
+            return true;
+        }
+
+        return keyboard_reset;
+    }
 
     // Read a byte from a physical address without changing bus state.
     // This allows tools (disassembler/UI) to inspect memory (RAM or ROM) directly.
@@ -136,10 +156,13 @@ public:
         pit_.setGate(2, false);
         last_counter2_output_ = pit_.getOutput(2);
         ide_.reset();
+        serial_.reset();
         fdc_.reset();
         kb_.reset();
         vga_.reset();
-        pit_phase_ = 2;
+        clock_.reset();
+        serial_clock_ = 0;
+        pit_phase_ = 0;
         last_counter0_output_ = false;
         last_counter1_output_ = true;
         refresh_pending_ = false;
@@ -164,7 +187,7 @@ public:
         pit_.stubInit();
         pit_.setGate(2, system_control_b_ & kTimer2Gate);
         updateSpeaker();
-        pit_phase_ = 2;
+        pit_phase_ = 0;
         last_counter0_output_ = true;
     }
 
@@ -206,13 +229,18 @@ public:
     }
 
     void tick() {
-        _ticks++;
-        // One bus clock spans three 14.31818 MHz crystal periods.
-        rtc_clock_ += 3 * 32768;
-        if (rtc_clock_ >= 14318180) {
-            rtc_clock_ -= 14318180;
+        const auto osc_ticks = clock_.tick();
+        // The RTC and UARTs have independent crystals, each slower than CLK.
+        rtc_clock_ += 32768;
+        if (rtc_clock_ >= clock_.busHz()) {
+            rtc_clock_ -= clock_.busHz();
             rtc_.tick();
             setIRQLine(8, rtc_.interruptPending());
+        }
+        serial_clock_ += xtce::Uart16550A::ClockHz;
+        if (serial_clock_ >= clock_.busHz()) {
+            serial_clock_ -= clock_.busHz();
+            if (serial_.tick()) { updateSerialIrqs(); }
         }
         if (ide_.isEnabled()) {
             if (ide_.isBusy()) {
@@ -220,13 +248,11 @@ public:
             }
             setIRQLine(14, ide_.interruptPending());
         }
-        vga_.advanceOsc(3);
+        vga_.advanceOsc(osc_ticks);
         setIRQLine(9, vga_.interruptPending()); // ISA IRQ2 on the AT
-        pit_phase_++;
-
-        // Handle PIT updates every 4 CPU cycles.
-        if (pit_phase_ == 4) {
-            pit_phase_ = 0;
+        pit_phase_ += osc_ticks;
+        if (pit_phase_ >= AtClock::kPitDivider) {
+            pit_phase_ -= AtClock::kPitDivider;
             pit_.tick();
             bool counter0Output = pit_.getOutput(0);
             if (last_counter0_output_ != counter0Output) {
@@ -242,16 +268,15 @@ public:
             last_counter1_output_ = counter1Output;
 
             updateSpeaker();
+
+            // Keep the floppy controller's coarse delay timer at OSC / 49152.
+            if ((pit_.getTicks() & 0xfff) == 0) {
+                fdc_.tick();
+            }
         }
 
-        // Award BIOS checks controller busy too fast forthe slow tick (27µs)
         kb_.tick();
         setIRQLine(1, kb_.interruptPending());
-
-        if ((_ticks & 0x3FFF) == 0) {
-            // Tick the FDC. The FDC needs to be ticked to simulate operational delays.
-            fdc_.tick();
-        }
 
         // // Handle FDC interrupts
         // if (_fdc.pollIrq()) {
@@ -267,18 +292,6 @@ public:
         //     _lastIRQ6 = false;
         // }
 
-
-        // Set to false to implement 5160s without the U90 fix and 5150s
-        // without the U101 fix as described in
-        // http://www.vcfed.org/forum/showthread.php?29211-Purpose-of-U90-in-XT-second-revision-board
-        bool hasDMACFix = true;
-
-        if (bus_status_ != BusStatus::IoWrite || decodeIoPort(address_) != 0x00 || !hasDMACFix) {
-            last_non_dma_ready_ = nonDMAReady();
-        }
-        // if (_previousLock && !_lock)
-        //     _previousLock = false;
-        //_previousLock = _lock;
         updateDmaCascade();
         switch (dma_state_) {
             case sIdle:
@@ -289,15 +302,19 @@ public:
             case sDREQ:
                 dma_state_ = sHRQ; //(_passiveOrHalt && !_previousLock) ? sHRQ : sHoldWait;
                 break;
-            case sHRQ:
-                //_dmaState = _lastNonDMAReady ? sAEN : sPreAEN;
-                if ((passive_or_halt_ || previous_passive_or_halt_) && !lock_ && last_non_dma_ready_ &&
+            case sHRQ: {
+                // A write to DMA port 00h samples the previous clock's READY
+                // (the U90/U101 fix). Only the HOLD grant needs this sample.
+                const bool use_previous_ready = bus_status_ == BusStatus::IoWrite && decodeIoPort(address_) == 0x00;
+                const bool ready = use_previous_ready ? last_non_dma_ready_ : nonDMAReady();
+                if ((passive_or_halt_ || previous_passive_or_halt_) && !lock_ && ready &&
                     dataConversionReady()) {
                     servicing_refresh_ = refresh_pending_;
                     refresh_pending_ = false;
                     dma_state_ = (servicing_refresh_ || acknowledgeDma()) ? sAEN : sIdle;
                 }
                 break;
+            }
             // case sHoldWait:
             //     if (_passiveOrHalt && !_previousLock)
             //         _dmaState = _lastNonDMAReady ? sAEN : sPreAEN;
@@ -351,7 +368,10 @@ public:
         }
         previous_passive_or_halt_ = passive_or_halt_;
 
-        last_non_dma_ready_ = nonDMAReady();
+        // Capture READY before advancing the bus phase, for the next HOLD decision.
+        if (dma_state_ == sHRQ) {
+            last_non_dma_ready_ = nonDMAReady();
+        }
         if (conversion_phase_ == ConversionPhase::Idle || (!getAEN() && dmaReady())) {
             ++cycle_;
             tickDataConverter();
@@ -370,12 +390,14 @@ public:
         assert(width == 1 || width == 2);
         address &= cpu_address_mask_;
         assert(address == data_bus_.address);
-        if (width == 2 && needsDataConversion(address, operation)) {
-            assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
+        if (conversion_phase_ != ConversionPhase::Idle) {
+            assert(width == 2 && conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
             data_bus_.drive(conversion_read_data_);
         } else if (operation == BusStatus::IoRead) {
             assert(address == address_ && operation == bus_status_);
             data_bus_.drive(width == 2 ? ide_.readData() : read());
+        } else if (memory_.directRam(address)) {
+            data_bus_.drive(width == 2 ? memory_.readRamWord(address) : memory_.readRam(address));
         } else {
             data_bus_.data = 0;
             if (data_bus_.lowEnabled()) { data_bus_.data = readMemoryByte(address); }
@@ -387,8 +409,8 @@ public:
     void writeTransfer(uint32_t address, uint16_t value, unsigned width, BusStatus operation) {
         address &= cpu_address_mask_;
         assert(address == data_bus_.address);
-        if (width == 2 && needsDataConversion(address, operation)) {
-            assert(conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
+        if (conversion_phase_ != ConversionPhase::Idle) {
+            assert(width == 2 && conversion_phase_ == ConversionPhase::Complete && address == conversion_address_);
             assert(conversion_write_valid_ && value == conversion_write_data_);
             return;
         }
@@ -400,6 +422,9 @@ public:
             } else {
                 write(uint8_t(data_bus_.value()));
             }
+        } else if (memory_.directRam(address)) {
+            if (width == 2) { memory_.writeRamWord(address, value); }
+            else { memory_.writeRam(address, uint8_t(value)); }
         } else {
             if (data_bus_.lowEnabled()) { writeMemoryByte(address, uint8_t(data_bus_.data)); }
             if (data_bus_.highEnabled()) { writeMemoryByte(address | 1u, uint8_t(data_bus_.data >> 8)); }
@@ -467,6 +492,11 @@ public:
             case 0x03f0:
                 fdc_.writeIO(address_ - 0x03f0, data);
                 break;
+            case xtce::SerialController::Com1:
+            case xtce::SerialController::Com2:
+                serial_.write(address_, data);
+                updateSerialIrqs();
+                break;
         }
     }
 
@@ -527,6 +557,12 @@ public:
                 }
                 case 0x03f0:
                     return fdc_.readIO(address_ - 0x03f0);
+                case xtce::SerialController::Com1:
+                case xtce::SerialController::Com2: {
+                    const auto value = serial_.read(address_);
+                    updateSerialIrqs();
+                    return value;
+                }
                 default:
                     return 0xff;
             }
@@ -553,7 +589,7 @@ public:
     bool interruptPending() { return pic_.interruptPending(); }
 
     [[nodiscard]] int pitBits() const {
-        return (pit_phase_ == 1 || pit_phase_ == 2 ? 1 : 0) | ((system_control_b_ & kTimer2Gate) ? 2 : 0) |
+        return (pit_phase_ >= AtClock::kPitDivider / 2 ? 1 : 0) | ((system_control_b_ & kTimer2Gate) ? 2 : 0) |
                (pit_.getOutput(2) ? 4 : 0);
     }
 
@@ -615,6 +651,11 @@ public:
     }
 
 private:
+    void updateSerialIrqs() {
+        setIRQLine(4, serial_.port(0).interruptPending());
+        setIRQLine(3, serial_.port(1).interruptPending());
+    }
+
     // Peeks should not set the EGA/VGA latches
     uint8_t readMemoryByte(uint32_t address) {
         if (address >= 0xa0000 && address < Vga::RomBase && !isRom(address)) {
@@ -674,6 +715,10 @@ private:
         }
         if (port == IdeController::kControlPort) { return port; }
         if (port >= 0x03f0 && port <= 0x03f7) { return 0x03f0; }
+        const auto serial_base = port & 0xfff8;
+        if (serial_base == xtce::SerialController::Com1 || serial_base == xtce::SerialController::Com2) {
+            return serial_base;
+        }
         return port;
     }
 
@@ -872,6 +917,7 @@ private:
         sDelayedT3,
     };
 
+    AtClock clock_;
     Memory memory_;
     DataBus data_bus_;
     std::optional<uint8_t> post_code_;
@@ -892,13 +938,15 @@ private:
     PIC secondary_pic_;
     RTC rtc_;
     unsigned rtc_clock_ = 0;
+    unsigned serial_clock_ = 0;
     PIT pit_;
     Vga vga_;
     IdeController ide_;
+    xtce::SerialController serial_;
     FDC fdc_;
     Keyboard kb_;
     uint8_t system_control_b_ = kDisableParityCheck | kDisableChannelCheck;
-    int pit_phase_;
+    unsigned pit_phase_ = 0;
     bool last_counter0_output_;
     bool last_counter1_output_;
     bool refresh_pending_ = false;
@@ -922,5 +970,4 @@ private:
     bool previous_passive_or_halt_;
     bool last_non_dma_ready_;
     PcSpeakerCallback speaker_callback_{nullptr};
-    uint64_t _ticks{0};
 };

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
+#include "AtClock.h"
+#include "FloppyConfig.h"
 #include "Memory.h"
+#include "Serial.h"
 #include "vga/VideoConfig.h"
 
 #include <array>
@@ -24,18 +27,21 @@ struct RomConfig {
 };
 
 struct MachineConfig {
+    AtCrystal at_crystal = AtClock::kDefaultCrystal;
     std::filesystem::path bios;
     std::filesystem::path bios_even;
     std::filesystem::path bios_odd;
     std::optional<uint32_t> bios_address;
     std::vector<RomConfig> roms;
-    std::filesystem::path floppy0;
+    FloppyDriveTypes floppy_types = kDefaultFloppyDrives;
+    std::array<std::filesystem::path, 2> floppy;
     std::filesystem::path nvram;
     std::array<std::filesystem::path, 2> device_vhd;
     uint32_t conventional_kib = Memory::kMaxConventionalKiB;
     uint32_t extended_kib = Memory::kMaxExtendedKiB;
     VideoConfig video;
     std::filesystem::path video_rom;
+    xtce::SerialConfig serial;
 };
 
 // An explicit file is required to exist. Otherwise try atce.toml in the

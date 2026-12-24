@@ -118,6 +118,36 @@ inline Keyboard::Key keyboardKey(SDL_Scancode key) {
     }
 }
 
+// SDL may already have sent key-ups before the window loses focus.
+inline void releaseHeldKeys(Bus& bus, std::array<bool, SDL_SCANCODE_COUNT>& guest_keys_down) {
+    for (std::size_t i = 0; i < guest_keys_down.size(); ++i) {
+        if (guest_keys_down[i]) {
+            bus.keyEvent(keyboardKey(static_cast<SDL_Scancode>(i)), false);
+        }
+    }
+
+    guest_keys_down.fill(false);
+}
+
+// A guest can miss a modifier break even when SDL delivered the release.
+// Manual reset sends both sides unconditionally, after the rest of the chord.
+inline void resetGuestKeyboard(Bus& bus, std::array<bool, SDL_SCANCODE_COUNT>& guest_keys_down) {
+    constexpr SDL_Scancode modifiers[] = {
+        SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_LCTRL,
+        SDL_SCANCODE_RCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_RALT
+    };
+
+    for (const auto key : modifiers) {
+        guest_keys_down[key] = false;
+    }
+
+    releaseHeldKeys(bus, guest_keys_down);
+
+    for (const auto key : modifiers) {
+        bus.keyEvent(keyboardKey(key), false);
+    }
+}
+
 // Press the chord in order, then release only the keys the menu pressed.
 inline void sendKeyCombination(Bus& bus, const std::array<bool, SDL_SCANCODE_COUNT>& guest_keys_down,
                                std::initializer_list<SDL_Scancode> keys) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #include "Bus.h"
+#include "TemporaryFilePath.h"
+#include <fstream>
 #include <stdexcept>
 
 namespace {
@@ -24,6 +26,31 @@ void ticks(RTC& rtc, const unsigned count) {
     for (unsigned i = 0; i < count; ++i) {
         rtc.tick();
     }
+}
+
+void shutdownStatusPersistence() {
+    const xtce::TemporaryFilePath image(std::filesystem::temp_directory_path() / "atce-rtc");
+    const auto savedStatus = [&] {
+        std::ifstream file(image.path(), std::ios::binary);
+        return file.seekg(0x0f).get();
+    };
+
+    {
+        RTC rtc;
+        rtc.attachBackingFile(image.path());
+
+        write(rtc, 0x0f, 9);
+        rtc.reset();
+        check(read(rtc, 0x0f) == 9 && savedStatus() == 0, "shutdown code survives reset without a disk write");
+
+        write(rtc, 0x3f, 1);
+        check(savedStatus() == 9, "an ordinary CMOS save includes the shutdown code");
+
+        write(rtc, 0x0f, 0);
+        check(savedStatus() == 9, "clearing the shutdown code is also deferred");
+    }
+
+    check(savedStatus() == 0, "clean exit saves the last shutdown code");
 }
 
 void calendarAndAlarm() {
@@ -125,7 +152,7 @@ void periodicIrq8() {
     out(0xa1, 0xff);
     out(0x70, 0x8b);
     out(0x71, 0x42); // Periodic IRQ, 24-hour clock.
-    for (int n = 0; n < 5000; ++n) {
+    for (unsigned n = 0; n < bus.clock().busHz() / 1000; ++n) {
         bus.tick();
     }
     check(!bus.interruptPending(), "masked IRQ8 stays pending on the secondary PIC");
@@ -139,7 +166,7 @@ void periodicIrq8() {
         check(in(0x71) == 0xc0 && in(0x71) == 0, "periodic IRQ clears on status C read");
         out(0xa0, 0x20);
         out(0x20, 0x20);
-        for (int i = 0; i < 5000; ++i) {
+        for (unsigned i = 0; i < bus.clock().busHz() / 1000; ++i) {
             bus.tick();
         }
     }
@@ -147,6 +174,7 @@ void periodicIrq8() {
 } // namespace
 
 int main() {
+    shutdownStatusPersistence();
     calendarAndAlarm();
     daylightSavingTransitions();
     periodicIrq8();

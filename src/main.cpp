@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-2027 Daniel Balsom
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -44,10 +48,12 @@
 #include "gui/DebuggerWindow.h"
 #include "gui/DisassemblyWindow.h"
 #include "gui/DisplayDebugWindow.h"
+#include "gui/FloppyDrop.h"
 #include "gui/DmacStatusWindow.h"
 #include "gui/MemoryViewerWindow.h"
 #include "gui/PicStatusWindow.h"
 #include "gui/PostCardWindow.h"
+#include "gui/SerialStatusWindow.h"
 #include "gui/StackViewerWindow.h"
 #include "gui/VideoCardStatusWindow.h"
 #include "gui/imgui_memory_editor.h"
@@ -75,7 +81,7 @@ struct Config
     std::string config_file;
     std::string cpu_core{"mc286"};
     std::string cpu_model{"286"};
-    std::string floppy0{};
+    std::array<std::string, 2> floppy;
     std::string bios{};
     std::string test_path{};
     size_t test_max{0};
@@ -88,6 +94,8 @@ struct Config
 // Main application context. Holds SDL objects, Machine instance, and UI state.
 struct AppContext
 {
+    explicit AppContext(std::unique_ptr<Machine> startup_machine) : machine(std::move(startup_machine)) {}
+
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     SDL_AudioDeviceID audio_device = 0;
@@ -97,6 +105,10 @@ struct AppContext
     std::unique_ptr<Machine> machine;
     DebuggerManager dbg_manager;
     std::array<bool, SDL_SCANCODE_COUNT> guest_keys_down{};
+
+    bool mouse_captured = false;
+    bool mouse_left = false, mouse_right = false;
+
     bool running{true};
 
     // Blip buffer for audio
@@ -118,8 +130,7 @@ struct AppContext
     uint64_t utilization_cycles{0};
 
     // Emulated time follows the wall clock, independently of presentation.
-    double crystal_hz{14318180.0}; // 14.31818 MHz
-    EmulationClock cpu_clock{crystal_hz / 3.0, counter_frequency};
+    EmulationClock cpu_clock{static_cast<double>(machine->cpuHz()), counter_frequency};
     bool emulation_running{false};
     double audio_rate_ratio{1.0};
 
@@ -142,6 +153,7 @@ struct AppContext
     bool show_cpu_viewer{false};
     bool show_video_card_viewer{false};
     bool show_pic_viewer{false};
+    bool show_serial_viewer{false};
     bool show_dma_viewer{false};
     bool show_display_debug{false};
     bool cpu_running{true};
@@ -159,12 +171,34 @@ struct AppContext
 
     // File dialog pending result handling
     std::mutex file_dialog_mutex;
-    SDL_DialogFileFilter* pending_filters{nullptr}; // owned until dialog callback
-    std::string pending_disk_path;
-    bool pending_disk_load_flag{false};
+    std::optional<uint8_t> dialog_drive;
+    std::optional<FloppyMount> dialog_result;
     std::string pending_disk_error;
     std::string disk_load_error;
-    std::string floppy0_filename;
+    std::array<std::string, 2> floppy_filenames;
+    FloppyDrop floppy_drop;
+
+    void captureMouse(bool capture) {
+        if (capture == mouse_captured || !machine->getBus()->serial().hasMouse()) {
+            return;
+        }
+
+        if (!SDL_SetWindowRelativeMouseMode(window, capture)) {
+            SDL_Log("Could not change mouse capture: %s", SDL_GetError());
+            return;
+        }
+
+        mouse_captured = capture;
+        auto& io = ImGui::GetIO();
+
+        if (capture) {
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange;
+        } else {
+            io.ConfigFlags &= ~(ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange);
+            mouse_left = mouse_right = false;
+            machine->getBus()->serial().mouseInput(0, 0, false, false);
+        }
+    }
 
     void resetUtilization() {
         utilization_counter_ticks = 0;
@@ -176,7 +210,7 @@ struct AppContext
             return 0;
         }
         const double execution_seconds = static_cast<double>(utilization_counter_ticks) / counter_frequency;
-        const double virtual_seconds = static_cast<double>(utilization_cycles) / (crystal_hz / 3.0);
+        const double virtual_seconds = static_cast<double>(utilization_cycles) / machine->cpuHz();
         // Truncate so 100% is reserved for work that reaches or exceeds its budget.
         return static_cast<int>(std::clamp(100.0 * execution_seconds / virtual_seconds, 0.0, 100.0));
     }
@@ -239,14 +273,13 @@ struct AppContext
 
         uint64_t remaining_cycles = cpu_clock.cyclesDue(now, cycles_before, is_running);
         // About 1 ms per slice keeps audio generation granular even after a stall.
-        const auto max_slice_cycles = static_cast<uint64_t>(crystal_hz / 3.0 / 1000.0);
+        const uint64_t max_slice_cycles = machine->cpuHz() / 1000;
 
         // Time emulation and audio generation, independently of host presentation.
         const Uint64 emulation_start = SDL_GetPerformanceCounter();
         while (remaining_cycles > 0) {
             const uint64_t slice_cycles = std::min(remaining_cycles, max_slice_cycles);
-            // Machine takes crystal ticks: convert whole CPU cycles exactly once.
-            machine->run_for(slice_cycles * 3);
+            machine->runCycles(slice_cycles);
             remaining_cycles -= slice_cycles;
 
             const auto pit_ticks = machine->getElapsedPitTicks(true);
@@ -326,38 +359,20 @@ struct AppContext
     }
 };
 
-// Return an error description, leaving the mounted disk alone if reading fails.
-static std::string loadFloppyImage(AppContext& app, const std::string& path) {
+static std::string floppyFilename(const std::filesystem::path& path) {
+    const auto name = path.filename().u8string();
+    return {name.begin(), name.end()};
+}
+
+static void loadFloppyImage(AppContext& app, const FloppyMount& mount, std::string& error) {
     try {
-        const std::filesystem::path image_path(std::u8string(path.begin(), path.end()));
-        const auto filename_utf8 = image_path.filename().u8string();
-        std::string filename(filename_utf8.begin(), filename_utf8.end());
-        std::ifstream in(image_path, std::ios::binary | std::ios::ate);
-        if (!in) {
-            return "The file could not be opened.";
-        }
-        const auto size = in.tellg();
-        if (size < 0) {
-            return "The file size could not be read.";
-        }
-        if (size == 0) {
-            return "The image is empty.";
-        }
-        std::vector<uint8_t> data(static_cast<size_t>(size));
-        in.seekg(0);
-        if (!in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
-            return "The image could not be read completely.";
-        }
-        auto* bus = app.machine->getBus();
-        if (!bus || !bus->fdc() || !bus->fdc()->loadDisk(0, data, true)) {
-            return "The image could not be mounted in drive A:.";
-        }
-        app.floppy0_filename.swap(filename);
-        SDL_Log("Loaded floppy image '%s' into FDC drive 0 (%zu bytes)", path.c_str(), data.size());
-        return {};
-    }
-    catch (const std::exception& e) {
-        return std::string("Unable to load the image: ") + e.what();
+        const auto path = pathFromUtf8(mount.path);
+        auto filename = floppyFilename(path);
+        app.machine->mountFloppy(mount.drive, path);
+        app.floppy_filenames[mount.drive].swap(filename);
+        SDL_Log("Loaded floppy image '%s' into drive %c:", mount.path.c_str(), 'A' + mount.drive);
+    } catch (const std::exception& e) {
+        error = e.what();
     }
 }
 
@@ -412,7 +427,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     auto* config_option = cli_app.add_option("--config", cfg.config_file, "Read machine settings from a TOML file");
     auto* bios_option = cli_app.add_option("--bios", cfg.bios, "Load a BIOS ROM image (16 to 65536 bytes)");
     auto* floppy0_option =
-        cli_app.add_option("--floppy0", cfg.floppy0, "Mount a raw floppy image in drive A: (write-protected)");
+        cli_app.add_option("--floppy0", cfg.floppy[0], "Mount a raw floppy image in drive A: (write-protected)");
+    auto* floppy1_option =
+        cli_app.add_option("--floppy1", cfg.floppy[1], "Mount a raw floppy image in drive B: (write-protected)");
     auto* benchmark_option =
         cli_app.add_flag("--benchmark", cfg.benchmark,
                          "Run headless and unthrottled until BIOS bootstrap (INT 19h), then print performance stats");
@@ -421,6 +438,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     auto* run_test = cli_app.add_subcommand("run-tests", "Run SingleStepTests");
     run_test->excludes(benchmark_option);
     run_test->excludes(floppy0_option);
+    run_test->excludes(floppy1_option);
     run_test->excludes(bios_option);
     run_test->excludes(config_option);
     run_test->excludes(off_rails_option);
@@ -510,7 +528,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
             settings.bios_even.clear();
             settings.bios_odd.clear();
         }
-        if (!cfg.floppy0.empty()) { settings.floppy0 = std::filesystem::absolute(pathFromUtf8(cfg.floppy0)); }
+        for (size_t i = 0; i < cfg.floppy.size(); ++i) {
+            if (!cfg.floppy[i].empty()) {
+                settings.floppy[i] = std::filesystem::absolute(pathFromUtf8(cfg.floppy[i]));
+            }
+        }
         if (settings.bios.empty() && settings.bios_even.empty()) {
             throw std::runtime_error("An external AT BIOS is required. Use --bios FILE or configure bios.even and bios.odd.");
         }
@@ -572,21 +594,22 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     auto* machine = startup_machine.get();
 
     // Set up our emulator application context.
-    auto* ctx = new AppContext();
+    auto* ctx = new AppContext(std::move(startup_machine));
     ctx->window = window;
     ctx->renderer = renderer;
     ctx->audio_device = audio_device;
     ctx->mixer = mixer;
     ctx->pc_speaker_stream = stream;
-    ctx->machine = std::move(startup_machine);
-    const auto filename = machine->configuration().floppy0.filename().u8string();
-    ctx->floppy0_filename.assign(filename.begin(), filename.end());
+    const auto& settings = machine->configuration();
+    for (size_t i = 0; i < settings.floppy.size(); ++i) {
+        ctx->floppy_filenames[i] = floppyFilename(settings.floppy[i]);
+    }
+    ctx->floppy_drop.init(renderer, settings.floppy_types);
 
     // Initialize Blip_Buffer
     ctx->blip_buf.sample_rate(AUDIO_SAMPLE_RATE);
     ctx->blip_buf.bass_freq(200); // 200Hz high-pass filter to reduce bass rumble
-    // PIT clock is (crystal / 12) or ~ 1.19318 MHz
-    ctx->blip_buf.clock_rate(static_cast<long>(ctx->crystal_hz / 12.0));
+    ctx->blip_buf.clock_rate(static_cast<long>(AtClock::kPitHz));
     ctx->blip_synth.volume(0.25);
     ctx->blip_synth.output(&ctx->blip_buf);
 
@@ -632,6 +655,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ctx->dbg_manager.addWindow("Video Card Status", std::make_unique<VideoCardStatusWindow>(machine),
                                &ctx->show_video_card_viewer);
     ctx->dbg_manager.addWindow("PIC Status", std::make_unique<PicStatusWindow>(machine), &ctx->show_pic_viewer);
+    ctx->dbg_manager.addWindow("Serial Ports", std::make_unique<SerialStatusWindow>(machine), &ctx->show_serial_viewer);
     ctx->dbg_manager.addWindow("DMA Status", std::make_unique<DmacStatusWindow>(machine), &ctx->show_dma_viewer);
     // Display debug window uses the app's displayTexture pointer
     ctx->dbg_manager.addWindow("Display Debug", std::make_unique<DisplayDebugWindow>(&ctx->display_texture),
@@ -661,31 +685,67 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) { // NOLINT(readability-non-const-parameter)
     auto* app = static_cast<AppContext*>(appstate);
 
-    // Let ImGui process the event first
-    ImGui_ImplSDL3_ProcessEvent(event);
-    // Get a ImGuiIO for input capture checks
+    if (event->type >= SDL_EVENT_DROP_FIRST && event->type <= SDL_EVENT_DROP_LAST) {
+        if (event->type == SDL_EVENT_DROP_BEGIN && app->mouse_captured) {
+            app->captureMouse(false);
+        }
+
+        app->floppy_drop.handle(event->drop);
+        return SDL_APP_CONTINUE;
+    }
+
     const ImGuiIO& io = ImGui::GetIO();
 
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_MIDDLE &&
+        (app->mouse_captured || !io.WantCaptureMouse) && app->machine->getBus()->serial().hasMouse()) {
+        app->captureMouse(!app->mouse_captured);
+        return SDL_APP_CONTINUE;
+    }
+
+    // Keep captured pointer events out of the debugger, including during a drag.
+    if (app->mouse_captured) {
+        auto& serial = app->machine->getBus()->serial();
+
+        switch (event->type) {
+            case SDL_EVENT_MOUSE_MOTION:
+                serial.mouseInput(event->motion.xrel, event->motion.yrel, app->mouse_left, app->mouse_right);
+                return SDL_APP_CONTINUE;
+
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                {
+                    const bool down = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+
+                    if (event->button.button == SDL_BUTTON_LEFT) {
+                        app->mouse_left = down;
+                    }
+
+                    if (event->button.button == SDL_BUTTON_RIGHT) {
+                        app->mouse_right = down;
+                    }
+
+                    serial.mouseInput(0, 0, app->mouse_left, app->mouse_right);
+                    return SDL_APP_CONTINUE;
+                }
+
+            case SDL_EVENT_MOUSE_WHEEL:
+                return SDL_APP_CONTINUE;
+
+            case SDL_EVENT_KEY_DOWN:
+                if (event->key.scancode == SDL_SCANCODE_F12) {
+                    app->captureMouse(false);
+                    return SDL_APP_CONTINUE;
+                }
+                break;
+        }
+    }
+
+    ImGui_ImplSDL3_ProcessEvent(event);
     switch (event->type) {
-            // case SDL_EVENT_MOUSE_MOTION:
-            //     SDL_Log("MOUSE MOTION: x=%f y=%f rel=(%f,%f)",
-            //             event->motion.x, event->motion.y,
-            //             event->motion.xrel, event->motion.yrel);
-            //     break;
-            //
-            // case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            //     SDL_Log("MOUSE BUTTON DOWN: button=%d at (%f,%f)",
-            //             event->button.button, event->button.x, event->button.y);
-            //     break;
-            //
-            // case SDL_EVENT_MOUSE_BUTTON_UP:
-            //     SDL_Log("MOUSE BUTTON UP: button=%d at (%f,%f)",
-            //             event->button.button, event->button.x, event->button.y);
-            //     break;
-            //
-            // case SDL_EVENT_MOUSE_WHEEL:
-            //     SDL_Log("MOUSE WHEEL: x=%f y=%f", event->wheel.x, event->wheel.y);
-            //     break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            app->captureMouse(false);
+            releaseHeldKeys(*app->machine->getBus(), app->guest_keys_down);
+            break;
 
         case SDL_EVENT_KEY_DOWN:
             if (!io.WantCaptureKeyboard && !event->key.repeat) {
@@ -750,8 +810,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->resetUtilization();
 
         char title[128];
-        snprintf(title, sizeof(title), "ATCE — %.1f FPS | CPU %.2f MHz | %s %.1f Hz | %d%%", app->fps,
-                 app->effective_mhz, bus->vga().name(), app->virtual_refresh_hz, utilization);
+        snprintf(title, sizeof(title), "ATCE — %.1f FPS | CPU %.2f MHz | %s %.1f Hz | %d%%%s", app->fps,
+                 app->effective_mhz, bus->vga().name(), app->virtual_refresh_hz, utilization,
+                 app->mouse_captured ? " | F12 releases mouse" : "");
         SDL_SetWindowTitle(app->window, title);
     }
 
@@ -770,23 +831,18 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     ImGui::NewFrame();
 
     // Copy the dialog result before doing file I/O or calling ImGui on the main thread.
-    std::string disk_path;
+    std::optional<FloppyMount> picked;
     std::string disk_error;
     bool file_dialog_open;
     {
         std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
-        if (app->pending_disk_load_flag) {
-            disk_path.swap(app->pending_disk_path);
-            app->pending_disk_load_flag = false;
-        }
+        picked = std::exchange(app->dialog_result, std::nullopt);
         disk_error.swap(app->pending_disk_error);
-        file_dialog_open = app->pending_filters != nullptr;
+        file_dialog_open = app->dialog_drive.has_value();
     }
-    if (!disk_path.empty()) {
-        if (const auto error = loadFloppyImage(*app, disk_path); !error.empty()) {
-            disk_error = disk_path + "\n\n" + error;
-        }
-    }
+    if (picked) { loadFloppyImage(*app, *picked, disk_error); }
+    const auto dropped = app->floppy_drop.draw(disk_error);
+    if (dropped) { loadFloppyImage(*app, *dropped, disk_error); }
     if (!disk_error.empty()) {
         app->disk_load_error.swap(disk_error);
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Floppy load failed: %s", app->disk_load_error.c_str());
@@ -811,6 +867,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
         if (ImGui::BeginMenu("Machine")) {
             ImGui::MenuItem("POST Card", nullptr, &app->show_post_card);
+
+            if (ImGui::MenuItem("Capture mouse", "Middle click", app->mouse_captured, bus->serial().hasMouse())) {
+                app->captureMouse(!app->mouse_captured);
+            }
+
             if (ImGui::BeginMenu("Send")) {
                 const auto keyItem = [&](const char* label, std::initializer_list<SDL_Scancode> keys) {
                     if (ImGui::MenuItem(label)) {
@@ -829,6 +890,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 keyItem("Ctrl+Esc", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_ESCAPE});
                 ImGui::EndMenu();
             }
+
+            if (ImGui::MenuItem("Reset Keyboard")) {
+                resetGuestKeyboard(*bus, app->guest_keys_down);
+            }
+
             ImGui::Separator();
             if (ImGui::MenuItem("Reboot")) {
                 app->resetMachine();
@@ -837,37 +903,30 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         }
 
         if (ImGui::BeginMenu("Media")) {
-            if (ImGui::MenuItem("Load floppy image...", nullptr, false, !file_dialog_open)) {
-                // Allocate filters on the heap; they must remain valid until the callback runs.
-                auto filters = new SDL_DialogFileFilter[1];
-                filters[0].name = "IMG files";
-                filters[0].pattern = "img;ima;dsk;bin";
-
-                // Store pointer so callback can free it
-                {
-                    std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
-                    app->pending_filters = filters;
-                }
-
-                // Launch asynchronous native open-file dialog. allow_many=false
-                SDL_ShowOpenFileDialog(FileDialogCallback, app, app->window, filters, 1, nullptr, false);
-            }
-            auto* fdc = app->machine->getBus()->fdc();
-            if (fdc->hasDisk(0) && !app->floppy0_filename.empty()) {
+            auto* fdc = bus->fdc();
+            for (uint8_t i = 0; i < app->floppy_filenames.size(); ++i) {
+                const auto type = fdc->driveType(i);
+                const auto label = std::format("Drive {}:  {}", char('A' + i), floppyDriveLabel(type));
+                if (!ImGui::BeginMenu(label.c_str(), type != FloppyDriveType::None)) { continue; }
+                const bool mounted = fdc->hasDisk(i);
+                ImGui::TextDisabled("%s", mounted ? app->floppy_filenames[i].c_str() : "Empty");
                 ImGui::Separator();
-                const auto label = app->floppy0_filename + "###floppy0";
-                if (ImGui::BeginMenu(label.c_str())) {
-                    if (ImGui::MenuItem("Eject")) {
-                        if (fdc->ejectDisk(0)) {
-                            app->floppy0_filename.clear();
-                        }
+                if (ImGui::MenuItem("Load floppy image...", nullptr, false, !file_dialog_open)) {
+                    static const SDL_DialogFileFilter filter{"Raw floppy images", "img;ima;dsk;bin"};
+                    {
+                        std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
+                        app->dialog_drive = i;
                     }
-                    bool write_protected = fdc->isWriteProtected(0);
-                    if (ImGui::MenuItem("Write protected", nullptr, &write_protected, fdc->hasDisk(0))) {
-                        fdc->setWriteProtected(0, write_protected);
-                    }
-                    ImGui::EndMenu();
+                    SDL_ShowOpenFileDialog(FileDialogCallback, app, app->window, &filter, 1, nullptr, false);
                 }
+                if (ImGui::MenuItem("Eject", nullptr, false, mounted) && fdc->ejectDisk(i)) {
+                    app->floppy_filenames[i].clear();
+                }
+                bool write_protected = fdc->isWriteProtected(i);
+                if (ImGui::MenuItem("Write protected", nullptr, &write_protected, fdc->hasDisk(i))) {
+                    fdc->setWriteProtected(i, write_protected);
+                }
+                ImGui::EndMenu();
             }
             ImGui::EndMenu();
         }
@@ -1087,15 +1146,8 @@ static void FileDialogCallback(void* userdata, const char* const* filelist, int 
     if (!filelist) {
         app->pending_disk_error = std::string("The file picker could not be opened.\n\n") + SDL_GetError();
     }
-    else if (filelist[0]) {
-        // Store the first selected path for processing on the main thread
-        app->pending_disk_path = filelist[0];
-        app->pending_disk_load_flag = true;
+    else if (filelist[0] && app->dialog_drive) {
+        app->dialog_result = FloppyMount{*app->dialog_drive, filelist[0]};
     }
-
-    // Free any filters array we allocated earlier and stored in the context
-    if (app->pending_filters) {
-        delete[] app->pending_filters;
-        app->pending_filters = nullptr;
-    }
+    app->dialog_drive.reset();
 }

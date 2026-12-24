@@ -6,6 +6,47 @@
 
 static void check(bool value, const char* message) { if (!value) { throw std::runtime_error(message); } }
 
+static void testClocks(AtCrystal crystal, unsigned cpu_hz) {
+    MachineConfig config;
+    config.at_crystal = crystal;
+    Machine machine({}, config);
+    auto& bus = *machine.getBus();
+    constexpr uint8_t halt[16] = {0xf4};
+    bus.loadBios(halt);
+    machine.run();
+    machine.run_for(1);
+    check(machine.cycleCount() == 0 && bus.clock().cycles() == 0, "half a CLK carries to the next call");
+    machine.run_for(1);
+    check(machine.cycleCount() == 1 && bus.clock().cycles() == 1, "two crystal ticks advance CPU and bus once");
+
+    for (uint64_t cycle = 2; cycle <= 1000; ++cycle) {
+        machine.runCycles(1);
+        const uint64_t elapsed = cycle * 14'318'180;
+        const auto osc_ticks = elapsed / cpu_hz;
+        check(bus.clock().oscHigh() == (elapsed % cpu_hz < cpu_hz / 2), "OSC pin follows the independent crystal");
+        check(bus.vga().ticks() == osc_ticks, "video sees every OSC edge");
+        check(bus.pit()->getTicks() == osc_ticks / 12 && (bus.pitBits() & 1) == (osc_ticks % 12 >= 6),
+              "PIT clock is OSC divided by twelve");
+    }
+    machine.run_for(2 * (cpu_hz - 1000) - 1);
+    bus.rtc().select(0x0c);
+    check(!(bus.rtc().read() & 0x10), "RTC has not updated before one second");
+    machine.run_for(1);
+    check(machine.cycleCount() == cpu_hz && bus.clock().cycles() == cpu_hz, "one second at the selected speed");
+    check(bus.vga().ticks() == 14'318'180 && machine.getElapsedPitTicks(true) == 1'193'181,
+          "one second of OSC and speaker timing at either AT speed");
+    check(bus.serial().port(0).clock() == 1'843'200 && (bus.rtc().read() & 0x10),
+          "UART and RTC keep their independent clock rates");
+    // The eight OSC periods left over at the second boundary count toward the next PIT tick.
+    machine.runCycles(cpu_hz == 6'000'000 ? 2 : 3);
+    check(machine.getElapsedPitTicks(false) == 1, "PIT retains fractional time across audio frames");
+    machine.run_for(1);
+    machine.resetMachine();
+    machine.run_for(1);
+    check(machine.cycleCount() == 0 && bus.clock().cycles() == 0 && bus.vga().ticks() == 0 &&
+          bus.pit()->getTicks() == 0 && machine.cpuHz() == cpu_hz, "reset clears partial ticks and keeps the rate");
+}
+
 static void testVgaBios() {
     // Initialize the embedded option ROM, then call INT 10h from a RAM loop.
     constexpr uint8_t reset[16] = {
@@ -118,6 +159,58 @@ static void testVgaBios() {
           "VGA planar XOR preserves neighboring pixels");
 }
 
+static void testShutdownReset() {
+    Machine machine;
+    auto& bus = *machine.getBus();
+
+    constexpr uint8_t reset[16] = {0xea, 0, 0x10, 0, 0}; // JMP 0000:1000
+    bus.loadBios(reset);
+
+    const auto install = [&](unsigned address, const auto& bytes) {
+        for (uint8_t byte : bytes) {
+            bus.writeMemoryByte(address++, byte);
+        }
+    };
+
+    constexpr uint8_t tables[] = {
+        0, 0, 0, 0, 0, 0,       // Empty IDT
+        15, 0, 0, 3, 0, 0,      // GDT at 0300h
+    };
+    constexpr uint8_t code[] = {0xff, 0xff, 0, 0, 0, 0x9b, 0, 0};
+    constexpr uint8_t program[] = {
+        0xbc, 0, 8,                // MOV SP,0800h
+        0x0f, 1, 0x16, 6, 2,      // LGDT [0206h]
+        0x0f, 1, 0x1e, 0, 2,      // LIDT [0200h]
+        0xb8, 1, 0,                // MOV AX,1
+        0x0f, 1, 0xf0,             // LMSW AX
+        0xea, 0x18, 0x10, 8, 0,    // JMP 0008:1018
+        0xcc,                      // INT 3 with no IDT forces a triple fault
+    };
+
+    install(0x200, tables);
+    install(0x308, code);
+    install(0x1000, program);
+
+    bus.rtc().select(0x0f);
+    bus.rtc().write(9);
+    bus.writeMemoryByte(0x467, 0xde);
+
+    machine.setBreakpoint(8, 0x1018);
+    machine.run();
+    machine.runCycles(2000);
+    check(machine.breakpointHit() && (machine.cpuState().regs[23].value() & 1), "entered protected mode");
+
+    const auto cycles = machine.cycleCount();
+    machine.setBreakpoint(0xf000, 0xfff0);
+    machine.run();
+    machine.runCycles(2000);
+
+    check(machine.breakpointHit() && machine.segmentBase(1) == 0xff0000 && !(machine.cpuState().regs[23].value() & 1),
+          "AT resets the 286 on shutdown and resumes at the real-mode BIOS reset vector");
+    check(machine.cycleCount() > cycles && machine.cycleCount() == bus.clock().cycles() &&
+          bus.rtc().read() == 9 && bus.peek(0x467) == 0xde, "shutdown preserves clocks, CMOS and BIOS return data");
+}
+
 int main(int argc, char** argv) {
     if (argc == 2) {
         auto config = loadMachineConfig(argv[1], {});
@@ -145,6 +238,9 @@ int main(int argc, char** argv) {
 
         return 0;
     }
+    testClocks(AtCrystal::MHz12, 6'000'000);
+    testClocks(AtCrystal::MHz16, 8'000'000);
+    testShutdownReset();
     testVgaBios();
     Machine machine;
     // A far jump reloads CS from its special reset base, then run 286 PUSH imm16.

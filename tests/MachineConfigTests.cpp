@@ -81,7 +81,35 @@ int main() {
         Workspace workspace;
         checkTemporaryFilePaths(workspace.root);
         const fs::path app = workspace.root / "app";
-        check(loadMachineConfig({}, app).floppy0.empty(), "defaults without any TOML");
+        check(loadMachineConfig({}, app).floppy[0].empty(), "defaults without any TOML");
+        check(loadMachineConfig({}, app).at_crystal == AtCrystal::MHz16, "8 MHz AT by default");
+        for (const auto mhz : {12, 16}) {
+            writeFile("clock.toml", "[clock]\nat_crystal_mhz = " + std::to_string(mhz));
+            auto machine = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig("clock.toml", {}));
+            check(machine->cpuHz() == unsigned(mhz) * 500'000, "CPU runs at half the configured AT crystal");
+        }
+        for (const auto* value : {"0", "6", "8", "14", "20", "268", "12.0", "'16'", "true"}) {
+            writeFile("clock.toml", std::string("[clock]\nat_crystal_mhz = ") + value);
+            expectFailure([&]{ loadMachineConfig("clock.toml", {}); }, "clock.at_crystal_mhz");
+        }
+
+        check(loadMachineConfig({}, app).serial.mouse_port == 1, "mouse defaults to COM2");
+
+        writeFile("mouse.toml", "[serial]\nmouse = 'com1'\nmouse_speed = 1.5\n");
+        const auto serial = loadMachineConfig("mouse.toml", {}).serial;
+        check(serial.mouse_port == 0 && serial.mouse_speed == 1.5, "configure serial mouse port and speed");
+
+        writeFile("mouse.toml", "[serial]\nmouse = 'none'\n");
+        check(!loadMachineConfig("mouse.toml", {}).serial.mouse_port, "disconnect mouse");
+
+        writeFile("mouse.toml", "[serial]\nmouse = 'com3'\n");
+        expectFailure([&]{ loadMachineConfig("mouse.toml", {}); }, "serial.mouse");
+
+        for (const auto* value : {"0", "-1", "nan", "inf", "false"}) {
+            writeFile("mouse.toml", std::string("[serial]\nmouse_speed = ") + value);
+            expectFailure([&]{ loadMachineConfig("mouse.toml", {}); }, "serial.mouse_speed");
+        }
+
         {
             auto machine = std::make_unique<Machine>(CpuSelection{}, loadMachineConfig({}, app));
             auto& bus = *machine->getBus();
@@ -160,6 +188,7 @@ int main() {
         writeFile(app / "bios.bin", bios);
         writeFile(app / "option.bin", std::string_view("\xb8\x34\x12\xf4", 4));
         writeFile(app / "floppy.img", std::string(360 * 1024, '\0'));
+        writeFile(app / "second.img", std::string(1440 * 1024, '\0'));
         writeFile(app / "machine.toml", R"(
 [memory]
 conventional_kib = 512
@@ -175,6 +204,9 @@ path = 'option.bin'
 address = 0x123456
 [storage]
 floppy0 = 'floppy.img'
+floppy0_type = '360k'
+floppy1 = 'second.img'
+floppy1_type = '1.44m'
 nvram = 'state/at.nvr'
 )");
         const auto config = loadMachineConfig(app / "machine.toml", {});
@@ -198,6 +230,16 @@ nvram = 'state/at.nvr'
         check(bus.peek(0xe0000) == 0xea && bus.peek(0xfffff0) == 0xea && !bus.isRom(0xffff0),
               "configured BIOS base and reset alias");
         check(bus.fdc()->hasDisk(0) && bus.fdc()->isWriteProtected(0), "configured floppy mounted read-only");
+        check(bus.fdc()->hasDisk(1) && bus.fdc()->isWriteProtected(1), "drive B mounted read-only");
+        check(bus.fdc()->driveType(0) == FloppyDriveType::K360 &&
+              bus.fdc()->driveType(1) == FloppyDriveType::M1440, "explicit floppy drive types");
+        const auto cmos = [&](uint8_t offset) { bus.rtc().select(offset); return bus.rtc().read(); };
+        check(cmos(0x10) == 0x14 && (cmos(0x14) & 0xc1) == 0x41, "CMOS advertises both drives");
+        unsigned sum = 0;
+        for (uint8_t i = 0x10; i <= 0x2d; ++i) { sum += cmos(i); }
+        check(sum == (cmos(0x2e) << 8 | cmos(0x2f)), "AT CMOS checksum includes configured floppy drives");
+        expectFailure([&]{ machine.mountFloppy(1, app / "floppy.img"); }, "drive B:");
+        check(bus.fdc()->isWriteProtected(1), "a failed mount leaves drive B intact");
         const auto& stored = machine.configuration();
         check(stored.nvram == app / "state/at.nvr" && fs::file_size(stored.nvram) == 64,
               "create a 64-byte CMOS image relative to the config");
@@ -272,7 +314,8 @@ nvram = 'state/at.nvr'
         machine.run();
         machine.run_for(3000);
 
-        check(machine.cpuState().regs[0] == 0x1234 && bus.fdc()->hasDisk(0), "reset retains ROMs and floppy");
+        check(machine.cpuState().regs[0] == 0x1234 && bus.fdc()->hasDisk(0) && bus.fdc()->hasDisk(1),
+              "reset retains ROMs and both floppies");
 
         std::string even, odd;
         for (size_t i = 0; i < bios.size(); i += 2) {
@@ -407,6 +450,16 @@ even = 'low.bin'
 
         writeFile("bad.toml", "[storage]\nfloppy0 = false\n");
         expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "floppy0");
+        writeFile("bad.toml", "[storage]\nfloppy1_type = '2.88m'\n");
+        expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "floppy1_type");
+        writeFile("floppies.toml", "[storage]\nfloppy0_type = '720k'\nfloppy1_type = 'none'\n");
+        {
+            Machine single({}, loadMachineConfig("floppies.toml", {}));
+            auto& rtc = single.getBus()->rtc();
+            rtc.select(0x10);
+            check(rtc.read() == 0x30, "one 720 KB drive in CMOS");
+            expectFailure([&]{ single.mountFloppy(1, app / "second.img"); }, "disabled");
+        }
 
         writeFile("bad.toml", "[storage]\nsecond_vhd = 'typo'\n");
         expectFailure([&]{ loadMachineConfig("bad.toml", {}); }, "unknown key");

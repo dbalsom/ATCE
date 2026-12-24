@@ -90,6 +90,21 @@ void RTC::attachBackingFile(const fs::path& path) {
     }
 }
 
+void RTC::configureFloppyDrives(FloppyDriveTypes types) {
+    const auto drives = uint8_t((uint8_t(types[0]) << 4) | uint8_t(types[1]));
+    const unsigned count = (types[0] != FloppyDriveType::None) + (types[1] != FloppyDriveType::None);
+    // Bit 0 indicates installed drives, bits 6-7 encode the count minus one.
+    const auto equipment = uint8_t((bytes_[0x14] & 0x3e) | (count ? 1 | ((count - 1) << 6) : 0));
+    if (bytes_[0x10] == drives && bytes_[0x14] == equipment) { return; }
+    bytes_[0x10] = drives;
+    bytes_[0x14] = equipment;
+    uint16_t sum = 0;
+    for (unsigned i = 0x10; i <= 0x2d; ++i) { sum += bytes_[i]; }
+    bytes_[0x2e] = uint8_t(sum >> 8);
+    bytes_[0x2f] = uint8_t(sum);
+    save();
+}
+
 // Write the full CMOS image to a temporary file before replacing the backing file.
 void RTC::save() {
     if (path_.empty()) {
@@ -156,7 +171,7 @@ uint8_t RTC::read() {
     return bytes_[index_];
 }
 
-// Apply the selected register's write rules and save changed bytes if a backing file is attached.
+// Apply the selected register's write rules.
 void RTC::write(uint8_t value) {
     if (index_ == kC || index_ == kD) {
         return;
@@ -175,7 +190,13 @@ void RTC::write(uint8_t value) {
     if (bytes_[index_] != value) {
         bytes_[index_] = value;
         dirty_ = true;
-        save();
+
+        // DOS extenders and the BIOS exchange this byte on every return to
+        // real mode. CPU reset leaves the RTC live, so the next regular save
+        // or clean exit can persist it without file I/O on each mode switch.
+        if (index_ != kShutdownStatus) {
+            save();
+        }
     }
 }
 
