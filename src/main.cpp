@@ -39,6 +39,7 @@
 #include <imgui/imgui.h>
 
 #include "CLI11.hpp"
+#include "AboutLogo.inc"
 #include "benchmark.h"
 #include "atce.h"
 
@@ -139,6 +140,7 @@ struct AppContext
     uint64_t uploaded_frame{0};
     uint64_t last_video_ticks{0};
 
+    SDL_Texture* about_logo{nullptr}; // Owned by the SDL renderer.
     bool show_about{false};
     bool show_post_card{false};
     bool show_demo{false};
@@ -606,6 +608,16 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     }
     ctx->floppy_drop.init(renderer, settings.floppy_types);
 
+    auto* const logo = SDL_LoadPNG_IO(SDL_IOFromConstMem(atce_logo_png, sizeof(atce_logo_png)), true);
+    if (logo) {
+        ctx->about_logo = SDL_CreateTextureFromSurface(renderer, logo);
+        SDL_DestroySurface(logo);
+    }
+
+    if (!ctx->about_logo) {
+        SDL_Log("Cannot load the ATCE logo: %s", SDL_GetError());
+    }
+
     // Initialize Blip_Buffer
     ctx->blip_buf.sample_rate(AUDIO_SAMPLE_RATE);
     ctx->blip_buf.bass_freq(200); // 200Hz high-pass filter to reduce bass rumble
@@ -959,7 +971,19 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     if (app->show_about) {
         if (ImGui::Begin("About ATCE", &app->show_about,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::Text("ATCE");
+            auto* const logo = app->about_logo;
+            if (logo) {
+                constexpr float width = 400.0f;
+                const float offset = std::max(0.0f, (ImGui::GetContentRegionAvail().x - width) * 0.5f);
+
+                ImGui::Spacing();
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::round(offset));
+                ImGui::Image(logo, {width, width * logo->h / logo->w});
+                ImGui::Spacing();
+            } else {
+                ImGui::TextUnformatted("ATCE");
+            }
+
             ImGui::Separator();
             ImGui::Text("Version: %s", APP_VERSION);
             ImGui::Text("Authors:");
@@ -972,7 +996,8 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
             ImGui::NewLine();
             ImGui::TextWrapped(
-                "ATCE runs a microcoded Harris 80C286 with XT peripherals written in C++ using SDL3 and ImGui.");
+                "ATCE emulates an IBM 5170 Personal Computer AT with microcode-level Harris 80C286 CPU emulation. "
+                "Written in C++ using SDL3 and ImGui.");
             ImGui::Separator();
             ImGui::Text("CPU: %s", app->machine->getCpuName().c_str());
 

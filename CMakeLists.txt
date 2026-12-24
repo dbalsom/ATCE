@@ -27,6 +27,15 @@ set(EXECUTABLE_NAME ${PROJECT_NAME})
 
 add_executable(${EXECUTABLE_NAME})
 
+if(WIN32)
+    # Explorer and SDL both use the executable's first icon group.
+    enable_language(RC)
+    target_sources(${EXECUTABLE_NAME} PRIVATE resources/ATCE.rc)
+    set_source_files_properties(resources/ATCE.rc PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/ATCE.ico")
+endif()
+
 # Keep locally built ROMs, assembler listings and host tools out of the bundle.
 set(vgabios_sources
     BUGS COPYING ChangeLog Makefile Notes README README.md TODO

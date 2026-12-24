@@ -41,6 +41,9 @@ function(png_array png symbol output)
     set(${output} "static constexpr unsigned char ${symbol}[] = {\n${bytes}};\n" PARENT_SCOPE)
 endfunction()
 
+png_array("${PROJECT_SOURCE_DIR}/resources/ATCE.png" atce_logo_png about_logo)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/AboutLogo.inc" CONTENT "${about_logo}")
+
 set(floppy_art "")
 foreach(icon IN ITEMS 5_25_dd 5_25_hd 3_5_dd 3_5_hd)
     png_array("${PROJECT_SOURCE_DIR}/images/floppy/${icon}_floppy.png" "floppy_${icon}" data)
