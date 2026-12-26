@@ -60,7 +60,10 @@ foreach(asset IN ITEMS atce.default.toml atce.example.toml roms/ide_at.bin
     if(APPLE)
         get_filename_component(asset_dir "${asset}" DIRECTORY)
         target_sources(${EXECUTABLE_NAME} PRIVATE "${asset_source}")
-        set_source_files_properties("${asset_source}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/${asset_dir}")
+        # Ship the VGA BIOS sources without compiling them into the host app.
+        set_source_files_properties("${asset_source}" PROPERTIES
+            HEADER_FILE_ONLY TRUE
+            MACOSX_PACKAGE_LOCATION "Resources/${asset_dir}")
     elseif(CMAKE_CONFIGURATION_TYPES)
         foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
             configure_file("${asset_source}" "${CMAKE_BINARY_DIR}/${config}/${asset}" COPYONLY)

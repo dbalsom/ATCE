@@ -785,7 +785,8 @@ static void int10_func(DI, SI, BP, SP, BX, DX, CX, AX, DS, ES, FLAGS)
       {
        case 0x00:
         biosfn_read_video_state_size(CX,&BX);
-        break;
+        AX=0x001C;
+        return;
        case 0x01:
         biosfn_save_video_state(CX,ES,BX);
         break;
@@ -1227,36 +1228,33 @@ Bit8u page;
 }
 
 // --------------------------------------------------------------------------------------------
-static void vgamem_copy_pl4(xstart,ysrc,ydest,cols,nbcols,cheight)
-Bit8u xstart;Bit8u ysrc;Bit8u ydest;Bit8u cols;Bit8u nbcols;Bit8u cheight;
+// Planar and mode 13h rows both use A000h. All horizontal units are bytes.
+static void vgamem_copy_lin(xstart,ysrc,ydest,width,stride,cheight)
+Bit16u xstart;Bit8u ysrc;Bit8u ydest;Bit16u width;Bit16u stride;Bit8u cheight;
 {
  Bit16u src,dest;
  Bit8u i;
 
- src=ysrc*cheight*nbcols+xstart;
- dest=ydest*cheight*nbcols+xstart;
- outw(VGAREG_GRDC_ADDRESS, 0x0105);
+ src=ysrc*cheight*stride+xstart;
+ dest=ydest*cheight*stride+xstart;
  for(i=0;i<cheight;i++)
   {
-   memcpyb(0xa000,dest+i*nbcols,0xa000,src+i*nbcols,cols);
+   memcpyb(0xa000,dest+i*stride,0xa000,src+i*stride,width);
   }
- outw(VGAREG_GRDC_ADDRESS, 0x0005);
 }
 
 // --------------------------------------------------------------------------------------------
-static void vgamem_fill_pl4(xstart,ystart,cols,nbcols,cheight,attr)
-Bit8u xstart;Bit8u ystart;Bit8u cols;Bit8u nbcols;Bit8u cheight;Bit8u attr;
+static void vgamem_fill_lin(xstart,ystart,width,stride,cheight,attr)
+Bit16u xstart;Bit8u ystart;Bit16u width;Bit16u stride;Bit8u cheight;Bit8u attr;
 {
  Bit16u dest;
  Bit8u i;
 
- dest=ystart*cheight*nbcols+xstart;
- outw(VGAREG_GRDC_ADDRESS, 0x0205);
+ dest=ystart*cheight*stride+xstart;
  for(i=0;i<cheight;i++)
   {
-   memsetb(0xa000,dest+i*nbcols,attr,cols);
+   memsetb(0xa000,dest+i*stride,attr,width);
   }
- outw(VGAREG_GRDC_ADDRESS, 0x0005);
 }
 
 // --------------------------------------------------------------------------------------------
@@ -1300,8 +1298,8 @@ Bit8u nblines;Bit8u attr;Bit8u rul;Bit8u cul;Bit8u rlr;Bit8u clr;Bit8u page;Bit8
 {
  // page == 0xFF if current
 
- Bit8u mode,line,cheight,bpp,cols;
- Bit16u nbcols,nbrows,i;
+ Bit8u mode,line,cheight;
+ Bit16u nbcols,nbrows,cols,i;
  Bit16u address;
 
  if(rul>rlr)return;
@@ -1320,6 +1318,7 @@ Bit8u nblines;Bit8u attr;Bit8u rul;Bit8u cul;Bit8u rlr;Bit8u clr;Bit8u page;Bit8
  if(page==0xFF)
   page=read_byte(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
 
+ if(rul>=nbrows||cul>=nbcols)return;
  if(rlr>=nbrows)rlr=nbrows-1;
  if(clr>=nbcols)clr=nbcols-1;
  if(nblines>nbrows)nblines=0;
@@ -1362,82 +1361,93 @@ Bit8u nblines;Bit8u attr;Bit8u rul;Bit8u cul;Bit8u rlr;Bit8u clr;Bit8u page;Bit8
   }
  else
   {
-   // FIXME gfx mode not complete
-   cheight=video_param_table[line_to_vpti[line]].cheight;
-   switch(vga_modes[line].memmodel)
+   Bit8u model,fill;
+   Bit16u xstart,ysrc,ydest,rows;
+
+   model=vga_modes[line].memmodel;
+   cheight=read_byte(BIOSMEM_SEG,BIOSMEM_CHAR_HEIGHT);
+   if(nblines==0&&rul==0&&cul==0&&rlr==nbrows-1&&clr==nbcols-1)
     {
-     case PLANAR4:
-     case PLANAR1:
-       if(nblines==0&&rul==0&&cul==0&&rlr==nbrows-1&&clr==nbcols-1)
-        {
+     Bit16u bank_size;
+     switch(model)
+      {
+       case PLANAR4:
+       case PLANAR1:
          outw(VGAREG_GRDC_ADDRESS, 0x0205);
          memsetb(vga_modes[line].sstart,0,attr,nbrows*nbcols*cheight);
          outw(VGAREG_GRDC_ADDRESS, 0x0005);
-        }
-       else
-        {// if Scroll up
-         if(dir==SCROLL_UP)
-          {for(i=rul;i<=rlr;i++)
-            {
-             if((i+nblines>rlr)||(nblines==0))
-              vgamem_fill_pl4(cul,i,cols,nbcols,cheight,attr);
-             else
-              vgamem_copy_pl4(cul,i+nblines,i,cols,nbcols,cheight);
-            }
-          }
+         break;
+       case CGA:
+         // Even and odd CGA scanlines start in separate 8 KiB banks.
+         bank_size=(nbrows*nbcols*cheight*vga_modes[line].pixbits)>>1;
+         memsetb(0xb800,0,attr,bank_size);
+         memsetb(0xb800,0x2000,attr,bank_size);
+         break;
+       case LINEAR8:
+         memsetb(vga_modes[line].sstart,0,attr,nbrows*nbcols*cheight*8);
+         break;
+      }
+     return;
+    }
+
+   xstart=cul;
+   if(model==LINEAR8)
+    {
+     xstart<<=3;
+     cols<<=3;
+     nbcols<<=3;
+    }
+   else if(model==CGA && vga_modes[line].pixbits==2)
+    {
+     xstart<<=1;
+     cols<<=1;
+     nbcols<<=1;
+    }
+
+   // Copy overlapping rows bottom-up when scrolling down. Count from
+   // zero in both directions so the destination never wraps below row 0.
+   rows=rlr-rul+1;
+   for(i=0;i<rows;i++)
+    {
+     if(dir==SCROLL_UP)
+      {
+       ydest=rul+i;
+       ysrc=ydest+nblines;
+      }
+     else
+      {
+       ydest=rlr-i;
+       ysrc=ydest-nblines;
+      }
+     fill=(nblines==0 || i+nblines>=rows);
+     switch(model)
+      {
+       case CGA:
+         if(fill)
+          vgamem_fill_cga(xstart,ydest,cols,nbcols,cheight,attr);
          else
-          {for(i=rlr;i>=rul;i--)
-            {
-             if((i<rul+nblines)||(nblines==0))
-              vgamem_fill_pl4(cul,i,cols,nbcols,cheight,attr);
-             else
-              vgamem_copy_pl4(cul,i,i-nblines,cols,nbcols,cheight);
-             if (i>rlr) break;
-            }
-          }
-        }
-       break;
-     case CGA:
-       bpp=vga_modes[line].pixbits;
-       if(nblines==0&&rul==0&&cul==0&&rlr==nbrows-1&&clr==nbcols-1)
-        {
-         memsetb(vga_modes[line].sstart,0,attr,nbrows*nbcols*cheight*bpp);
-        }
-       else
-        {
-         if(bpp==2)
-          {
-           cul<<=1;
-           cols<<=1;
-           nbcols<<=1;
-          }
-         // if Scroll up
-         if(dir==SCROLL_UP)
-          {for(i=rul;i<=rlr;i++)
-            {
-             if((i+nblines>rlr)||(nblines==0))
-              vgamem_fill_cga(cul,i,cols,nbcols,cheight,attr);
-             else
-              vgamem_copy_cga(cul,i+nblines,i,cols,nbcols,cheight);
-            }
-          }
+          vgamem_copy_cga(xstart,ysrc,ydest,cols,nbcols,cheight);
+         break;
+       case PLANAR4:
+       case PLANAR1:
+         // Write mode 2 expands the color, mode 1 copies the VGA latches.
+         outw(VGAREG_GRDC_ADDRESS, fill ? 0x0205 : 0x0105);
+         // Fall through
+       case LINEAR8:
+         if(fill)
+          vgamem_fill_lin(xstart,ydest,cols,nbcols,cheight,attr);
          else
-          {for(i=rlr;i>=rul;i--)
-            {
-             if((i<rul+nblines)||(nblines==0))
-              vgamem_fill_cga(cul,i,cols,nbcols,cheight,attr);
-             else
-              vgamem_copy_cga(cul,i,i-nblines,cols,nbcols,cheight);
-             if (i>rlr) break;
-            }
-          }
-        }
-       break;
+          vgamem_copy_lin(xstart,ysrc,ydest,cols,nbcols,cheight);
+         if(model!=LINEAR8)
+          outw(VGAREG_GRDC_ADDRESS, 0x0005);
+         break;
 #ifdef DEBUG
-     default:
-       printf("Scroll in graphics mode ");
-       unimplemented();
+       default:
+         printf("Scroll in graphics mode ");
+         unimplemented();
+         return;
 #endif
+      }
     }
   }
 }
@@ -3277,7 +3287,8 @@ static void biosfn_read_video_state_size (CX, BX)
      Bit16u CX; Bit16u *BX;
 {
     Bit16u ss=get_SS();
-    write_word(ss, BX, biosfn_read_video_state_size2(CX));
+    // INT 10h AX=1C00h returns the number of 64-byte blocks required.
+    write_word(ss, BX, (biosfn_read_video_state_size2(CX) + 63) >> 6);
 }
 
 static Bit16u biosfn_save_video_state (CX,ES,BX) 
