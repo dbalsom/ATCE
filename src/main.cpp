@@ -230,6 +230,7 @@ struct AppContext
 
     void resetMachine() {
         machine->resetMachine();
+        machine->run();
         last_cycle_count = machine->cycleCount();
         cpu_clock.reset(SDL_GetPerformanceCounter(), last_cycle_count, machine->isRunning());
         effective_mhz = 0.0;
