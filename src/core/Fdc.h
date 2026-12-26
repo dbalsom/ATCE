@@ -256,6 +256,9 @@ public:
             case PORT_DOR:
                 xtce::log::trace() << std::format("FDC: Write DOR: {:02X}", val) << std::endl;
                 return writeDOR(val);
+            // The 765 samples A0 only on reads. Writes to 3F4h and 3F5h both reach the data register.
+            // Confirmed on hardware 12/26/2026
+            case PORT_MSR:
             case PORT_DATA:
                 xtce::log::trace() << std::format("FDC: Write DATA: {:02X}", val) << std::endl;
                 return writeDATA(val);

@@ -508,6 +508,12 @@ static void floppyMediaDetection() {
     require(readPort(bus, 0x3f5) == 0x80 && !(readPort(bus, 0x3f4) & 0x40),
             "Sense Interrupt with no pending completion has one result byte");
 
+    writePort(bus, 0x3f4, OPC_CHECK_STATUS);
+    writePort(bus, 0x3f4, 0);
+    require(readPort(bus, 0x3f4) & MSR_DIO, "reading 3F4h reports the 765 result phase");
+    require(readPort(bus, 0x3f5) == (ST3_TRACK0 | ST3_READY),
+            "the 765 accepts both command and parameter bytes at 3F4h");
+
     writePort(bus, 0x3f7, 0);
     require(readId()[1] == 1, "500 kbit/s cannot read a 360 KB disk in the AT drive");
     writePort(bus, 0x3f7, 1);
