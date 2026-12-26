@@ -54,6 +54,14 @@ static void splitWord(Bus& bus, uint32_t start, uint16_t value) {
     }
 }
 
+static void waitForNativeMemory(Bus& bus) {
+    require(!bus.ready(), "native memory starts with READY low");
+    bus.tick();
+    require(!bus.ready(), "native memory requires one wait state");
+    bus.tick();
+    require(bus.ready(), "native memory completes on the third bus clock");
+}
+
 static void nativeMemory() {
     Bus bus;
     require(!bus.isRom(0xfffff0), "reset vector is unmapped until firmware is supplied");
@@ -63,15 +71,17 @@ static void nativeMemory() {
     for (uint32_t address : {0x100u, 0x102u, 0x9fffeu}) {
         bus.startAccess(address, BusStatus::MemoryWrite, 2);
         bus.driveWriteData(0xa534);
-        require(bus.ready(), "motherboard RAM does not add conversion waits");
+        waitForNativeMemory(bus);
         bus.writeTransfer(address, 0xa534, 2, BusStatus::MemoryWrite);
         require(bus.peek(address) == 0x34 && bus.peek(address + 1) == 0xa5, "native RAM word write");
         bus.startAccess(address, BusStatus::MemoryRead, 2);
+        waitForNativeMemory(bus);
         require(bus.ready() && bus.readTransfer(address, 2, BusStatus::MemoryRead) == 0xa534,
             "native RAM word read");
     }
 
     bus.startAccess(0xfe000, BusStatus::InstructionFetch, 2);
+    waitForNativeMemory(bus);
     require(bus.ready() && bus.readTransfer(0xfe000, 2, BusStatus::InstructionFetch) ==
         (bus.peek(0xfe000) | (bus.peek(0xfe001) << 8)), "motherboard ROM fetch bypasses conversion");
 
@@ -290,7 +300,7 @@ static void wordIo() {
         "low I/O byte commits before the high I/O byte");
 
     bus.driveWriteData(0xffff);
-    ticks(bus, 4);
+    ticks(bus, 6);
     require(!bus.ready() && bus.dmac()->getDMADebugStatus().channels[0].baseWordCount == 0,
         "second I/O cycle includes the device wait state");
 
@@ -310,14 +320,14 @@ static void wordIo() {
     bus.dmac()->write(1, 0x56);
     bus.dmac()->write(1, 0x78);
     bus.startAccess(0, BusStatus::IoRead, 2);
-    ticks(bus, 2);
+    ticks(bus, 4);
     require(!bus.ready(), "first I/O cycle includes a wait state");
 
     bus.tick();
     // Change address after its low byte was read; preserve the byte pointer.
     bus.dmac()->write(0, 0xab);
     bus.dmac()->write(0, 0xcd);
-    ticks(bus, 4);
+    ticks(bus, 6);
     require(!bus.ready(), "READY remains low between I/O reads");
 
     bus.tick();
@@ -330,12 +340,12 @@ static void wordIo() {
 
     bus.startAccess(0x10082, BusStatus::IoWrite, 2);
     bus.driveWriteData(0x9876);
-    ticks(bus, 8);
+    ticks(bus, 12);
     require(bus.ready(), "word I/O write completes with stable CPU data");
 
     bus.writeTransfer(0x10082, 0x9876, 2, BusStatus::IoWrite);
     bus.startAccess(0x10082, BusStatus::IoRead, 2);
-    ticks(bus, 8);
+    ticks(bus, 12);
     require(bus.readTransfer(0x10082, 2, BusStatus::IoRead) == 0x9876, "I/O addresses wrap at 16 bits");
 
     bus.startAccess(0x83, BusStatus::IoRead, 1);
@@ -863,6 +873,37 @@ static void keyboardController(AtCrystal crystal) {
     expectBytes({0x1e, 0x9e});
 }
 
+static void ioReadyWaitStates() {
+    for (const auto crystal : {AtCrystal::MHz12, AtCrystal::MHz16}) {
+        Bus bus(640, 0, {}, {}, kDefaultFloppyDrives, crystal);
+        bus.reset();
+
+        for (const uint16_t port : {0x0043, 0x0061, 0x046f, 0x01f1}) {
+            for (const auto operation : {BusStatus::IoRead, BusStatus::IoWrite}) {
+                bus.startAccess(port, operation);
+
+                for (unsigned elapsed = 0; elapsed < 5; ++elapsed) {
+                    require(!bus.ready(), "8-bit I/O holds READY through four wait states");
+                    bus.tick();
+                }
+
+                require(bus.ready(), "8-bit I/O completes on the sixth bus clock");
+            }
+        }
+
+        for (const auto operation : {BusStatus::IoRead, BusStatus::IoWrite}) {
+            bus.startAccess(IdeController::kDataPort, operation, 2);
+            require(!bus.ready(), "IDE data starts with READY low");
+
+            bus.tick();
+            require(!bus.ready(), "IDE data requires one wait state");
+
+            bus.tick();
+            require(bus.ready(), "native IDE data completes on the third bus clock");
+        }
+    }
+}
+
 static void postCard() {
     Bus bus;
     bus.reset();
@@ -886,6 +927,7 @@ int main() {
     keyboardController(AtCrystal::MHz12);
     keyboardController(AtCrystal::MHz16);
     systemControlPortB();
+    ioReadyWaitStates();
     postCard();
 
     nativeMemory();

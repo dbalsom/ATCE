@@ -726,6 +726,14 @@ private:
         return operation == BusStatus::IoRead || operation == BusStatus::IoWrite ? 0xffff : 0xffffff;
     }
 
+    // Either populated ROM socket selects a native word cycle. An empty
+    // socket returns open bus on its half of the word.
+    [[nodiscard]] bool isNativeMemory(uint32_t address) const {
+        return memory_.isRam(address) || memory_.isNativeRom(address) || memory_.isNativeRom(address ^ 1u);
+    }
+
+    // U87 asserts -DATA CONV when both CPU lanes are active on an
+    // 8-bit device. The converter restarts cycle_ for the second byte.
     bool needsDataConversion(uint32_t address, BusStatus operation) const {
         if (operation == BusStatus::IoRead || operation == BusStatus::IoWrite) {
             // Only the ATA data register connects both ISA byte lanes.
@@ -733,10 +741,7 @@ private:
         }
         if (operation == BusStatus::MemoryRead || operation == BusStatus::MemoryWrite ||
             operation == BusStatus::InstructionFetch) {
-            // Either native socket selects a 16-bit word on the motherboard.
-            // An empty socket can return open bus on its half of that cycle.
-            return address < 0x100000 && !memory_.isRam(address) &&
-                   !memory_.isNativeRom(address) && !memory_.isNativeRom(address | 1u);
+            return address < 0x100000 && !isNativeMemory(address);
         }
         return false;
     }
@@ -793,11 +798,34 @@ private:
         return true;
     }
 
+    // IBM 5170 Technical Reference, Type 2 planar, sheets 6 and 11.
+    // U87 (IBM 1501824) uses the Q1 and Q4 taps of U93 to assert -END CYC.
+    // Recovered CUPL with RES_0WS high (inactive), where # is OR and ! is NOT
+    //   !END_CYC = Q4 # (Q1 & FSYS_16 & RAS)
+    //                 # (Q1 & !IO_CS_16 & (!IOR # AIOW))
+    // https://github.com/rodneyknaap/atx-286at-v1-mainboard/blob/main/U87_revision_7.PLD#L51-L57
+    //
+    // cycle_ counts elapsed clocks before the completion clock. Q1 gives
+    // one Tw (2 elapsed, 3 total). Q4 follows three clocks later, giving
+    // four Tw (5 elapsed, 6 total).
+    //
+    // IOCHRDY and zero-wait overrides are not modelled yet
     [[nodiscard]] bool nonDMAReady() const {
-        if (bus_status_ == BusStatus::IoRead || bus_status_ == BusStatus::IoWrite) {
-            return cycle_ > 2; // System board adds a wait state for onboard IO devices
+        switch (bus_status_) {
+            case BusStatus::IoRead:
+            case BusStatus::IoWrite:
+                // Only the IDE data port pulls IO_CS_16 low in this model.
+                // Port 61h and its aliases fall through to Q4 like other 8-bit ports.
+                return cycle_ >= (address_ == IdeController::kDataPort ? 2 : 5);
+            case BusStatus::InstructionFetch:
+            case BusStatus::MemoryRead:
+            case BusStatus::MemoryWrite:
+                // Native RAM and ROM use Q1. ISA memory adds no wait here.
+                // tickDataConverter() handles split ISA words separately.
+                return cycle_ >= 2 || !isNativeMemory(address_);
+            default:
+                return true;
         }
-        return true;
     }
 
     [[nodiscard]] bool dack0() const {

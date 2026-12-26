@@ -357,18 +357,26 @@ even = 'low.bin'
         {
             Machine sockets({}, loadMachineConfig(app / "sockets.toml", {}));
             auto& board = *sockets.getBus();
-            board.startAccess(0xc8002, BusStatus::InstructionFetch, 2);
+            const auto startNativeWord = [&](uint32_t address, BusStatus operation) {
+                board.startAccess(address, operation, 2);
+                check(!board.ready(), "native ROM starts with READY low");
+                board.tick();
+                check(!board.ready(), "native ROM needs one wait state");
+                board.tick();
+                check(board.ready(), "native ROM completes on the third bus clock");
+            };
 
-            check(board.ready() && !board.dataBus().bhe_n &&
+            startNativeWord(0xc8002, BusStatus::InstructionFetch);
+
+            check(!board.dataBus().bhe_n &&
                   board.readTransfer(0xc8002, 2, BusStatus::InstructionFetch) == 0xb22b,
                   "opposite ROM sockets serve one native word fetch");
 
             check(board.peek(0xc8004) == 0x3c && board.peek(0xc8005) == 0xff,
                   "shorter odd ROM ends independently on open bus");
 
-            board.startAccess(0xc8004, BusStatus::MemoryRead, 2);
-
-            check(board.ready() && board.readTransfer(0xc8004, 2, BusStatus::MemoryRead) == 0xff3c,
+            startNativeWord(0xc8004, BusStatus::MemoryRead);
+            check(board.readTransfer(0xc8004, 2, BusStatus::MemoryRead) == 0xff3c,
                   "one populated AT socket still responds in one native word cycle");
 
             board.startAccess(0x123458, BusStatus::MemoryWrite, 2);
@@ -381,6 +389,9 @@ even = 'low.bin'
             check(board.peek(0xc8005) == 0xff, "rejected mapping leaves both sockets intact");
 
             board.memory().mountRomChips(0xc9000, {{{}, {0x42}}});
+            startNativeWord(0xc9000, BusStatus::MemoryRead);
+            check(board.readTransfer(0xc9000, 2, BusStatus::MemoryRead) == 0x42ff,
+                  "an odd ROM alone also selects a native word cycle");
 
             expectFailure([&] { board.memory().mountRomChips(0xc9000, {{{0xa5}, {0x55}}}); }, "overlaps");
             check(!board.isRom(0xc9000) && board.peek(0xc9001) == 0x42, "second socket collision rolls back first");
