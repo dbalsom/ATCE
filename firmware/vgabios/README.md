@@ -21,5 +21,5 @@ make CPU=286 RELDATE='12 Dec 2026' vgabios.bin
 ```
 
 The output file is `VGABIOS-lgpl-latest.at.bin`. The SHA-256 of the bundled
-image is `26d818078598cf9d1cd0f602c5d38b4d8b0ecb33595d6c706b79470b93c5dc17`.
+image is `19480792043a278d699c6f6855471310e557edde3e64bde9356f73b4848db874`.
 

@@ -2884,12 +2884,12 @@ Bit8u BH;Bit16u *ES;Bit16u *BP;Bit16u *CX;Bit16u *DX;
  
  switch(BH)
   {case 0x00:
-    write_word(ss,ES,read_word(0x00,0x1f*4));
-    write_word(ss,BP,read_word(0x00,(0x1f*4)+2));
+    write_word(ss,ES,read_word(0x00,(0x1f*4)+2));
+    write_word(ss,BP,read_word(0x00,0x1f*4));
     break;
    case 0x01:
-    write_word(ss,ES,read_word(0x00,0x43*4));
-    write_word(ss,BP,read_word(0x00,(0x43*4)+2));
+    write_word(ss,ES,read_word(0x00,(0x43*4)+2));
+    write_word(ss,BP,read_word(0x00,0x43*4));
     break;
    case 0x02:
     write_word(ss,ES,0xC000);
