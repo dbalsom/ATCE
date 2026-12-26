@@ -16,7 +16,7 @@ void AtaDevice::reset() {
     reset_clocks_ = isPresent() ? reset_delay_ : 0;
     transfer_ = Transfer::Idle;
     command_pending_ = false;
-    service_pending_ = false;
+    service_clocks_ = 0;
     command_ = 0;
     features_ = 0;
     multiple_ = 0;
@@ -45,7 +45,7 @@ void AtaDevice::writeRegister(const unsigned reg, const uint8_t value) {
     } else if (reg == 7) {
         command_ = value;
         command_pending_ = true;
-        service_pending_ = false;
+        service_clocks_ = 0;
         transfer_ = Transfer::Idle;
         remaining_ = 0;
         offset_ = 0;
@@ -62,7 +62,7 @@ void AtaDevice::fail(const uint8_t error) {
     task_[7] = kReady | kError;
     transfer_ = Transfer::Idle;
     command_pending_ = false;
-    service_pending_ = false;
+    service_clocks_ = 0;
 }
 
 bool AtaDevice::sectorInRange() const {
@@ -281,7 +281,7 @@ void AtaDevice::service() {
     }
 
     if (transfer_ == Transfer::Verify) {
-        service_pending_ = true;
+        service_clocks_ = 1; // VERIFY continues on the next clock without a PIO data phase.
     } else if (!sectorInRange()) {
         fail(kIdNotFound);
     } else {
@@ -302,10 +302,11 @@ uint16_t AtaDevice::readData() {
             task_[7] = kReady;
         } else {
             advance();
-            task_[7] = remaining_ ? kBusy : kReady;
-            service_pending_ = remaining_ != 0;
-            if (!remaining_) {
+            if (remaining_) {
+                scheduleSector();
+            } else {
                 transfer_ = Transfer::Idle;
+                task_[7] = kReady;
             }
         }
     }
@@ -319,9 +320,16 @@ void AtaDevice::writeData(const uint16_t word) {
     buffer_[offset_++] = static_cast<uint8_t>(word);
     buffer_[offset_++] = static_cast<uint8_t>(word >> 8);
     if (offset_ == buffer_.size()) {
-        task_[7] = kBusy;
-        service_pending_ = true;
+        // The final write also needs time to complete before it raises IRQ14.
+        scheduleSector();
     }
+}
+
+void AtaDevice::scheduleSector() {
+    // Approximate a rotating disk with a 1 ms gap before the next service tick.
+    // Back-to-back (instant) IRQ14s can reenter the guest ISR which is bad.
+    task_[7] = kBusy;
+    service_clocks_ = sector_delay_ + 1;
 }
 
 void AtaDevice::tick() {
@@ -337,10 +345,9 @@ void AtaDevice::tick() {
         command_pending_ = false;
         execute();
         // The first write DRQ is polled.
-        irq_pending_ = transfer_ != Transfer::Write && !service_pending_;
-    } else if (service_pending_) {
-        service_pending_ = false;
+        irq_pending_ = transfer_ != Transfer::Write && service_clocks_ == 0;
+    } else if (service_clocks_ && --service_clocks_ == 0) {
         service();
-        irq_pending_ = !service_pending_;
+        irq_pending_ = service_clocks_ == 0;
     }
 }

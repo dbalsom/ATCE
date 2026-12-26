@@ -10,7 +10,9 @@
 
 class AtaDevice {
 public:
-    explicit AtaDevice(uint32_t bus_hz) : reset_delay_(bus_hz / 5) {} // 200 ms
+    explicit AtaDevice(uint32_t bus_hz)
+        : reset_delay_(bus_hz / 5), sector_delay_(bus_hz / 1000) {}
+
     void mount(std::unique_ptr<HardDisk> disk) {
         disk_ = std::move(disk);
         reset();
@@ -49,6 +51,7 @@ private:
     void advance();
     void fail(uint8_t error);
     void identify();
+    void scheduleSector();
     void service();
 
     std::unique_ptr<HardDisk> disk_;
@@ -56,8 +59,10 @@ private:
     std::array<uint8_t, 8> task_{};
     std::array<uint8_t, 512> buffer_{};
     Transfer transfer_ = Transfer::Idle;
-    uint32_t reset_delay_;
+    uint32_t reset_delay_; // 200 ms
     uint32_t reset_clocks_ = 0;
+    uint32_t sector_delay_; // 1 ms
+    uint32_t service_clocks_ = 0;
     uint32_t lba_ = 0;
     uint16_t remaining_ = 0;
     uint16_t offset_ = 0;
@@ -66,6 +71,5 @@ private:
     uint8_t multiple_ = 0;
     bool irq_pending_ = false;
     bool command_pending_ = false;
-    bool service_pending_ = false;
     bool lba_mode_ = false;
 };

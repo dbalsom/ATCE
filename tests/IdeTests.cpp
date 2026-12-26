@@ -17,9 +17,9 @@ void output(Bus& bus, uint16_t port, uint16_t value, unsigned width = 1) {
     bus.writeTransfer(port, value, width, BusStatus::IoWrite);
 }
 
-void selectSector(Bus& bus, unsigned device, uint8_t command) {
+void selectSector(Bus& bus, unsigned device, uint8_t command, uint8_t count = 1) {
     output(bus, 0x1f6, 0xe0 | (device << 4));
-    output(bus, 0x1f2, 1);
+    output(bus, 0x1f2, count);
     output(bus, 0x1f3, 2);
     output(bus, 0x1f4, 0);
     output(bus, 0x1f5, 0);
@@ -95,10 +95,43 @@ int main(int argc, char** argv) {
         diskRequire(input(bus, 0x1f0, 2) == 0x40 && input(bus, 0x1f0, 2) == 16, "IDENTIFY returns native words");
         for (unsigned i = 2; i < 256; ++i) { input(bus, 0x1f0, 2); }
 
+        const unsigned sector_clocks = bus.clock().busHz() / 1000;
         selectSector(bus, 1, 0x30);
-        for (unsigned i = 0; i < 256; ++i) { output(bus, 0x1f0, 0xa500 + i, 2); }
+        for (unsigned i = 0; i < 256; ++i) {
+            output(bus, 0x1f0, 0xa500 + i, 2);
+        }
+        diskRequire(bus.ide().isBusy() && !bus.ide().interruptPending(),
+                    "sector write does not raise its completion IRQ instantly");
+        for (unsigned i = 0; i < sector_clocks; ++i) {
+            bus.tick();
+        }
+        diskRequire(bus.ide().isBusy() && !bus.ide().interruptPending(),
+                    "sector write remains busy throughout the service interval");
         bus.tick();
-        diskRequire(input(bus, 0x1f7) == 0x50, "sector write completes");
+        diskRequire(bus.ide().interruptPending() && input(bus, 0x1f7) == 0x50, "sector write completes");
+
+        // Only subsequent sectors of a read incur the service delay.
+        selectSector(bus, 1, 0x20, 2);
+        diskRequire(input(bus, 0x1f7) == 0x58, "first sector read data ready");
+        for (unsigned i = 0; i < 256; ++i) {
+            diskRequire(input(bus, 0x1f0, 2) == 0xa500 + i, "first read sector data");
+        }
+        for (unsigned i = 0; i < sector_clocks; ++i) {
+            bus.tick();
+            diskRequire(bus.ide().isBusy() && !bus.ide().interruptPending(),
+                        "intersector read gap with no new IRQ");
+        }
+        bus.tick();
+        diskRequire(bus.ide().interruptPending() && input(bus, 0x1f7) == 0x58,
+                    "following sector becomes ready after service interval");
+        for (unsigned i = 0; i < 256; ++i) {
+            // TestVhd fills each byte with its sector number XOR its byte index.
+            const auto lo = static_cast<uint8_t>(3 ^ (2 * i));
+            const auto hi = static_cast<uint8_t>(3 ^ (2 * i + 1));
+            diskRequire(input(bus, 0x1f0, 2) == (lo | (hi << 8)), "second read sector data");
+        }
+        diskRequire(!bus.ide().isBusy() && !bus.ide().interruptPending(), "read completes after second sector");
+
         selectSector(bus, 0, 0x20);
         diskRequire(input(bus, 0x1f0, 2) == 0x0302, "device 0 retains its original sector");
         output(bus, 0x3f6, 4);
