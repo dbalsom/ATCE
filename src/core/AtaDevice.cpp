@@ -211,6 +211,12 @@ void AtaDevice::execute() {
         case 0x41:
             transfer_ = Transfer::Verify;
             break;
+        case 0x90:
+            // Execute Drive Diagnostic reports success in the error register, with no data phase.
+            // TODO: Actually do something (what?)
+            task_[1] = 0x01;
+            task_[7] = kReady;
+            return;
         case 0xc4:
         case 0xc5:
             if (!multiple_) {

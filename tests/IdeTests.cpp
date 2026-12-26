@@ -64,6 +64,17 @@ int main(int argc, char** argv) {
         bus.tick();
         diskRequire(bus.ide().readRegister(0x3f6) == 0x50, "ATA ready after 200 ms");
 
+        // Legacy BIOS controller diagnostic, without a PIO data phase.
+        output(bus, 0x1f6, 0xa0);
+        output(bus, 0x1f7, 0x90);
+        diskRequire(bus.ide().isBusy(), "diagnostic command enters BSY");
+        bus.tick();
+        diskRequire(input(bus, 0x3f6) == 0x50 && bus.ide().interruptPending(),
+                    "diagnostics complete ready with no ERR or DRQ and raise IRQ");
+        diskRequire(input(bus, 0x1f1) == 0x01, "diagnostics report a successful test");
+        diskRequire(input(bus, 0x1f7) == 0x50 && !bus.ide().interruptPending(),
+                    "diagnostic IRQ is acknowledged by status read");
+
         // Switch to device 1 while device 0 runs VERIFY.
         output(bus, 0x1f6, 0xe0);
         output(bus, 0x1f2, 3);
