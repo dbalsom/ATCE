@@ -88,13 +88,15 @@ struct State {
     std::optional<uint32_t> fetchAddress; // Last physical fetch target set by a redirect.
     // Internal and architectural register file; unset entries are treated as unknown.
     std::array<std::optional<uint16_t>, 64> regs{};
-    // Current privilege level (CPL), initialized from SS cache DPL and updated
-    // by privilege-changing microcode operations.
+    // In protected mode, LOADALL will set the current privilege level (CPL)
+    // from the DPL in the SS cache. Privilege-changing microcode will update
+    // CPL independently of later selector reads.
     std::optional<uint8_t> privilegeLevel;
     std::optional<uint16_t> sigma, comparisonFlags, addressOffset;
     std::optional<uint16_t> addressStride; // Step size set by CTRL0A or stack CTRL06 and reused by CTRL02.
     std::optional<unsigned> addressSegment; // 8..11 = ES..DS caches; 0x34 = I/O or absolute; 0x36 = IDT cache.
     // Per-bit validity masks for sigma and regs (1 = known bit, 0 = unknown).
+    // A byte read leaves the upper lanes unknown regardless of the host value.
     uint16_t sigmaKnownMask = 0xFFFF;
     std::array<uint16_t, 64> regKnownMasks = [] {
         std::array<uint16_t, 64> masks{};

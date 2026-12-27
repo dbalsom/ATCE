@@ -4,6 +4,8 @@
 #include <algorithm>
 #include "VgaRom.inc"
 
+// video.rom will correct reversed IBM EGA dumps and skip leading padding
+// in IBM VGA dumps. Explicit [[rom]] mappings will preserve the original bytes.
 std::span<const uint8_t> Vga::optionRom(std::span<uint8_t> image) const {
     if (image.empty()) {
         if (isEga()) {

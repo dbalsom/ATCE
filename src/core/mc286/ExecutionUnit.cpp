@@ -486,7 +486,9 @@ void ExecutionUnit::binary(Sample m, Sample r) {
 }
 
 void ExecutionUnit::compare(Sample m, Sample r) {
-    // AJ03 executes CMP (subtract) or TEST (AND), updating FLAGS without modifying SIGMA.
+    // AJ03 will update FLAGS for CMP (subtract) or TEST (AND). The model
+    // will leave SIGMA unchanged. None of the six ROM sites reads the
+    // result, so a hardware write to SIGMA would go unobserved.
     AluControls c;
     c.flagMask = 0x8D5;
     c.publishResult = false;
@@ -591,7 +593,9 @@ void ExecutionUnit::multiply(Sample high, Sample operand, bool signedMode, bool 
     const uint32_t sum=(subtract?a-b:a+b)&((extended<<1)-1);
     current.sigma=uint16_t((sum>>1)&mask);current.sigmaKnownMask=mask;
     const uint16_t shiftedLow=uint16_t(((low&mask)>>1)|((sum&1)<<(width-1)));
-    // For 8-bit multiplies, the 286 mirrors the shifted low byte into both halves of X2.
+    // For byte multiplies and AAD, the model will copy the shifted low byte
+    // into both halves of X2. STOREALL captures confirm the final value
+    // but cannot tell us when each half was written.
     current.regs[0x18]=width==8?uint16_t(shiftedLow|(shiftedLow<<8)):shiftedLow;
     current.regKnownMasks[0x18]=0xFFFF;
     current.multiplyContext=MultiplyContext{width,signedMode};
@@ -799,8 +803,10 @@ void ExecutionUnit::multiplyFinish() {
 }
 
 void ExecutionUnit::adjust(Sample m, bool asciiMode) {
-    // AJ0A/AJ0B perform decimal (DAA/DAS) or ASCII (AAA/AAS) adjustment using
-    // the IU add/subtract selection, updating SIGMA and FLAGS.
+    // AJ0A will perform ASCII adjustment (AAA/AAS) and AJ0B decimal adjustment
+    // (DAA/DAS). Both will use the IU's add/subtract selection and update SIGMA
+    // and FLAGS. Both ROM paths retain M in TMP1C, so the traces cannot tell
+    // us which input the hardware uses.
     const uint16_t mask = asciiMode ? 0xFFFF : 0xFF;
     const uint16_t a = m.require(mask) & mask;
 
@@ -901,11 +907,10 @@ void ExecutionUnit::explainStop(const std::string& reason) {
             " input=" + hex(step.inputs, 4) + " output=" + hex(step.outputs, 3));
     }
 
-    for (const auto& item : {std::make_pair("op0", instruction.operand(0)), std::make_pair("op1", instruction.operand(1))}) {
-        if (item.second) {
-            const auto& v = *item.second;
-            log.push_back(std::string(item.first) + "=" + data::source_names[v.index] +
-                " shift=" + std::to_string(v.shift) + " width=" + std::to_string(v.width));
+    for (unsigned port = 0; port < 2; ++port) {
+        if (const auto operand = instruction.operand(port)) {
+            log.push_back("op" + std::to_string(port) + "=" + data::source_names[operand->index] +
+                " shift=" + std::to_string(operand->shift) + " width=" + std::to_string(operand->width));
         }
     }
 

@@ -328,6 +328,7 @@ void AtaDevice::writeData(const uint16_t word) {
 void AtaDevice::scheduleSector() {
     // Approximate a rotating disk with a 1 ms gap before the next service tick.
     // Back-to-back (instant) IRQ14s can reenter the guest ISR which is bad.
+    // The ISR may not have advanced its buffer pointer yet.
     task_[7] = kBusy;
     service_clocks_ = sector_delay_ + 1;
 }

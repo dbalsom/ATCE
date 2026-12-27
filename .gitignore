@@ -124,10 +124,11 @@
 
 /microcode
 /releases
-imgui.ini
-
 /cmake-build*
 /benchmarks
 /build/
+/state/
+/local/
+
 /atce.toml
-/state/at.nvram
+imgui.ini

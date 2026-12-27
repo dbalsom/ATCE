@@ -3,7 +3,12 @@ project(marty_mc286 LANGUAGES CXX)
 add_library(marty_mc286 STATIC
     BusOperations.cpp ExecutionUnit.cpp Diagnostics.cpp Decode.cpp Iu.cpp IuDecoder.cpp
     InstructionQueueEntry.cpp Biu.cpp Memory.cpp generated/microcode.cpp)
-target_compile_features(marty_mc286 PUBLIC cxx_std_17)
+# Use the feature level selected by MartyForge for this export.
+set(mc286_features "${CMAKE_CURRENT_SOURCE_DIR}/generated/cpp_features.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mc286_features}")
+file(STRINGS "${mc286_features}" mc286_standard REGEX "^#define MC286_CPP_STANDARD ")
+string(REPLACE "#define MC286_CPP_STANDARD " "" mc286_standard "${mc286_standard}")
+target_compile_features(marty_mc286 PUBLIC cxx_std_${mc286_standard})
 target_include_directories(marty_mc286 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 option(MC286_BUILD_TESTS "Build generated-core validation tools" ON)
 if(MC286_BUILD_TESTS)

@@ -82,8 +82,8 @@ MC286_FORCE_INLINE ExecutionUnit::Sample ExecutionUnit::readSource(unsigned sele
         }
         case 0x2E: return {instruction.nextIp()};
         case 0x30:
-            // BC08/BC0B accept the next queued bus read; other reads reuse the
-            // last accepted value in OPR_R.
+            // BC08 and BC0B will accept the next queued bus read. Other reads will
+            // reuse the last value in OPR_R, even if a newer reply is waiting.
             if (!current.regs[0x30]) { unsupported("OPR_R before an accepted response"); }
 
             return {*current.regs[0x30], current.regKnownMasks[0x30]};
@@ -192,7 +192,8 @@ MC286_FORCE_INLINE void ExecutionUnit::writeDestination(unsigned selector, Sampl
     }
 
     if (selector == 0x17) {
-        // LMSW writes only MSW[3:0], cannot clear PE once set, and reads upper bits as 1.
+        // LMSW will update only MSW[3:0] and cannot clear PE once set.
+        // SMSW will return ones in MSW[15:4].
         const auto old = readSource(0x17).require(1);
         current.regs[0x17] = uint16_t(0xFFF0u | (value.require(0x0F) & 0x0Fu) | (old & 1u));
         current.regKnownMasks[0x17] = 0xFFFF;

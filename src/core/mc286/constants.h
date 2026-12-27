@@ -93,4 +93,14 @@ inline constexpr std::array<Destination, 64> destinations = {{
     {"REG_OP1", true},           // 0x3E
     {"REG_OP0", true},           // 0x3F
 }};
+
+// Keep a names-only view
+inline constexpr auto destination_names = []
+{
+    std::array<const char*, destinations.size()> names{};
+    for (unsigned i = 0; i < destinations.size(); ++i) {
+        names[i] = destinations[i].name;
+    }
+    return names;
+}();
 } // namespace marty::mc286::data
