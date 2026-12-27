@@ -14,6 +14,7 @@ public:
     struct InstructionHistoryEntry { uint16_t cs, ip; std::string disassembly; };
     explicit Machine(CpuSelection = {}, MachineConfig config = {});
     void mountFloppy(uint8_t drive, const std::filesystem::path& path);
+    void saveFloppy(uint8_t drive);
     const MachineConfig& configuration() const { return config_; }
     unsigned cpuHz() const { return bus_.clock().busHz(); }
     void run_for(uint64_t at_crystal_ticks);

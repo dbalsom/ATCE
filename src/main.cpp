@@ -92,6 +92,11 @@ struct Config
     std::string opcode_end{"FF"};
 };
 
+struct FloppyChange {
+    uint8_t drive;
+    std::optional<std::string> replacement; // No replacement means eject.
+};
+
 // Main application context. Holds SDL objects, Machine instance, and UI state.
 struct AppContext
 {
@@ -176,8 +181,8 @@ struct AppContext
     std::optional<uint8_t> dialog_drive;
     std::optional<FloppyMount> dialog_result;
     std::string pending_disk_error;
-    std::string disk_load_error;
-    std::array<std::string, 2> floppy_filenames;
+    std::string disk_error_message;
+    std::optional<FloppyChange> pending_floppy_change;
     FloppyDrop floppy_drop;
 
     void captureMouse(bool capture) {
@@ -367,16 +372,67 @@ static std::string floppyFilename(const std::filesystem::path& path) {
     return {name.begin(), name.end()};
 }
 
-static void loadFloppyImage(AppContext& app, const FloppyMount& mount, std::string& error) {
+static void handleFloppyChange(AppContext& app, std::string& error) {
+    if (!app.pending_floppy_change) {
+        return;
+    }
+
+    const auto& [drive, replacement] = *app.pending_floppy_change;
+    auto& fdc = *app.machine->getBus()->fdc();
+    const auto& image = fdc.diskImage(drive);
+    bool save = false;
+    if (image.dirty) {
+        constexpr auto title = "Unsaved floppy changes";
+        if (!ImGui::IsPopupOpen(title)) {
+            ImGui::OpenPopup(title);
+        }
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+        if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            return;
+        }
+
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 32.0f);
+        ImGui::Text("Save changes to %s in drive %c: before %s it?", floppyFilename(image.source).c_str(),
+                    'A' + drive, replacement ? "replacing" : "ejecting");
+        ImGui::PopTextWrapPos();
+        ImGui::Separator();
+        ImGui::BeginDisabled(image.source.empty());
+        save = ImGui::Button("Save", {100, 0});
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        const bool discard = ImGui::Button("Discard", {100, 0});
+        ImGui::SameLine();
+        const bool cancel = ImGui::Button("Cancel", {100, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+        ImGui::SetItemDefaultFocus();
+        if (save || discard || cancel) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+
+        if (cancel) {
+            app.pending_floppy_change.reset();
+            return;
+        }
+        if (!save && !discard) {
+            return;
+        }
+    }
+
     try {
-        const auto path = pathFromUtf8(mount.path);
-        auto filename = floppyFilename(path);
-        app.machine->mountFloppy(mount.drive, path);
-        app.floppy_filenames[mount.drive].swap(filename);
-        SDL_Log("Loaded floppy image '%s' into drive %c:", mount.path.c_str(), 'A' + mount.drive);
+        if (save) {
+            app.machine->saveFloppy(drive);
+        }
+        if (replacement) {
+            // Mount validates the new image before releasing the current one.
+            app.machine->mountFloppy(drive, pathFromUtf8(*replacement));
+            SDL_Log("Loaded floppy image '%s' into drive %c:", replacement->c_str(), 'A' + drive);
+        } else {
+            fdc.ejectDisk(drive);
+        }
     } catch (const std::exception& e) {
         error = e.what();
     }
+    app.pending_floppy_change.reset();
 }
 
 // SDL failure callback - logs the error and returns failure code.
@@ -604,9 +660,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     ctx->mixer = mixer;
     ctx->pc_speaker_stream = stream;
     const auto& settings = machine->configuration();
-    for (size_t i = 0; i < settings.floppy.size(); ++i) {
-        ctx->floppy_filenames[i] = floppyFilename(settings.floppy[i]);
-    }
     ctx->floppy_drop.init(renderer, settings.floppy_types);
 
     auto* const logo = SDL_LoadPNG_IO(SDL_IOFromConstMem(atce_logo_png, sizeof(atce_logo_png)), true);
@@ -699,6 +752,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) { // NOLINT(readabi
     auto* app = static_cast<AppContext*>(appstate);
 
     if (event->type >= SDL_EVENT_DROP_FIRST && event->type <= SDL_EVENT_DROP_LAST) {
+        if (app->pending_floppy_change) {
+            return SDL_APP_CONTINUE;
+        }
         if (event->type == SDL_EVENT_DROP_BEGIN && app->mouse_captured) {
             app->captureMouse(false);
         }
@@ -849,17 +905,17 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     bool file_dialog_open;
     {
         std::lock_guard<std::mutex> lk(app->file_dialog_mutex);
-        picked = std::exchange(app->dialog_result, std::nullopt);
-        disk_error.swap(app->pending_disk_error);
+        if (!app->pending_floppy_change) {
+            picked = std::exchange(app->dialog_result, std::nullopt);
+            disk_error.swap(app->pending_disk_error);
+        }
         file_dialog_open = app->dialog_drive.has_value();
     }
-    if (picked) { loadFloppyImage(*app, *picked, disk_error); }
-    const auto dropped = app->floppy_drop.draw(disk_error);
-    if (dropped) { loadFloppyImage(*app, *dropped, disk_error); }
-    if (!disk_error.empty()) {
-        app->disk_load_error.swap(disk_error);
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Floppy load failed: %s", app->disk_load_error.c_str());
-        ImGui::OpenPopup("Floppy load failed");
+    if (!picked && !app->pending_floppy_change) {
+        picked = app->floppy_drop.draw(disk_error);
+    }
+    if (picked) {
+        app->pending_floppy_change = FloppyChange{picked->drive, std::move(picked->path)};
     }
 
     // Draw the main menu bar
@@ -925,12 +981,14 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
         if (ImGui::BeginMenu("Media")) {
             auto* fdc = bus->fdc();
-            for (uint8_t i = 0; i < app->floppy_filenames.size(); ++i) {
+            for (uint8_t i = 0; i < app->machine->configuration().floppy_types.size(); ++i) {
                 const auto type = fdc->driveType(i);
                 const auto label = std::format("Drive {}:  {}", char('A' + i), floppyDriveLabel(type));
                 if (!ImGui::BeginMenu(label.c_str(), type != FloppyDriveType::None)) { continue; }
                 const bool mounted = fdc->hasDisk(i);
-                ImGui::TextDisabled("%s", mounted ? app->floppy_filenames[i].c_str() : "Empty");
+                const auto& image = fdc->diskImage(i);
+                const auto name = mounted ? floppyFilename(image.source) : "Empty";
+                ImGui::TextDisabled("%s%s", name.c_str(), image.dirty ? " (modified)" : "");
                 ImGui::Separator();
                 if (ImGui::MenuItem("Load floppy image...", nullptr, false, !file_dialog_open)) {
                     static const SDL_DialogFileFilter filter{"Raw floppy images", "img;ima;dsk;bin"};
@@ -940,8 +998,15 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                     }
                     SDL_ShowOpenFileDialog(FileDialogCallback, app, app->window, &filter, 1, nullptr, false);
                 }
-                if (ImGui::MenuItem("Eject", nullptr, false, mounted) && fdc->ejectDisk(i)) {
-                    app->floppy_filenames[i].clear();
+                if (ImGui::MenuItem("Save floppy image", nullptr, false, image.dirty && !image.source.empty())) {
+                    try {
+                        app->machine->saveFloppy(i);
+                    } catch (const std::exception& e) {
+                        disk_error = e.what();
+                    }
+                }
+                if (ImGui::MenuItem("Eject", nullptr, false, mounted && !app->pending_floppy_change)) {
+                    app->pending_floppy_change = FloppyChange{i, std::nullopt};
                 }
                 bool write_protected = fdc->isWriteProtected(i);
                 if (ImGui::MenuItem("Write protected", nullptr, &write_protected, fdc->hasDisk(i))) {
@@ -1040,10 +1105,17 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     app->updateDisplayTexture();
     app->dbg_manager.showAll();
 
+    handleFloppyChange(*app, disk_error);
+    if (!disk_error.empty()) {
+        app->disk_error_message.swap(disk_error);
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Floppy image error: %s", app->disk_error_message.c_str());
+        ImGui::OpenPopup("Floppy image error");
+    }
+
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("Floppy load failed", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::BeginPopupModal("Floppy image error", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 32.0f);
-        ImGui::TextUnformatted(app->disk_load_error.c_str());
+        ImGui::TextUnformatted(app->disk_error_message.c_str());
         ImGui::PopTextWrapPos();
         ImGui::Separator();
         if (ImGui::Button("OK", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {

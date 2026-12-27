@@ -114,8 +114,10 @@ On systems without drag position events, select the drive after dropping the fil
 An incompatible image leaves the existing disk mounted.
 
 Use **Media → Drive A** or **Drive B** to load, eject or change write protection. Images are mounted
-write-protected by default. If you allow writes, changes stay in emulated memory until ejection or exit.
-The original image file is unchanged.
+write-protected by default. Clear **Write protected** to allow guest writes. After a write, the drive menu
+shows **(modified)** next to the filename. Choose **Save floppy image** to overwrite the original file.
+Before ejecting or replacing a modified disk, ATCE asks whether to **Save**, **Discard** or **Cancel**.
+**Cancel** or Esc keeps the disk mounted. Exiting ATCE still discards unsaved changes.
 
 ## Keyboard
 

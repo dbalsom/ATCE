@@ -2,6 +2,7 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #include "Machine.h"
 #include "Disassembler.h"
+#include "TemporaryFilePath.h"
 #include <algorithm>
 #include <format>
 #include <fstream>
@@ -79,11 +80,53 @@ void Machine::mountFloppy(uint8_t drive, const std::filesystem::path& path) {
     if (type == FloppyDriveType::None) {
         throw std::runtime_error(std::format("Floppy drive {}: is disabled", char('A' + drive)));
     }
-    const auto image = readImage(path, 1440 * 1024);
-    if (!fdc.loadDisk(drive, image, true)) {
+
+    // Remember the file to replace, even if the working directory changes or a symlink was used.
+    namespace fs = std::filesystem;
+    auto source = fs::is_symlink(path) ? fs::canonical(path) : fs::absolute(path);
+    auto image = readImage(source, 1440 * 1024);
+    const auto size = image.size();
+    if (!fdc.loadDisk(drive, std::move(image), true, std::move(source))) {
         throw std::runtime_error(std::format("{} ({} bytes) is not a supported raw image for drive {}: ({})",
-                                             pathLabel(path), image.size(), char('A' + drive), floppyDriveLabel(type)));
+                                             pathLabel(path), size, char('A' + drive), floppyDriveLabel(type)));
     }
+}
+
+void Machine::saveFloppy(uint8_t drive) {
+    namespace fs = std::filesystem;
+    auto& fdc = *bus_.fdc();
+    if (!fdc.hasDisk(drive) || !fdc.diskImage(drive).dirty) {
+        return;
+    }
+
+    const auto& image = fdc.diskImage(drive);
+    const auto& path = image.source;
+    if (path.empty()) {
+        throw std::runtime_error("This floppy has no source file.");
+    }
+
+    // A writable directory can allow renaming over a read-only file.
+    const auto status = fs::status(path);
+    if (!fs::is_regular_file(status)) {
+        throw std::runtime_error("Cannot find floppy image: " + pathLabel(path));
+    }
+    const auto mode = status.permissions();
+    using P = fs::perms;
+    if ((mode & (P::owner_write | P::group_write | P::others_write)) == P::none) {
+        throw std::runtime_error("Read-only floppy image: " + pathLabel(path));
+    }
+
+    const xtce::TemporaryFilePath temp(path);
+    std::ofstream out(temp.path(), std::ios::binary);
+    out.write(reinterpret_cast<const char*>(image.bytes.data()), static_cast<std::streamsize>(image.bytes.size()));
+    out.close();
+    if (!out) {
+        throw std::runtime_error("Cannot save floppy image: " + pathLabel(path));
+    }
+
+    fs::permissions(temp.path(), mode);
+    fs::rename(temp.path(), path);
+    fdc.markSaved(drive);
 }
 
 void Machine::resetCpu() {

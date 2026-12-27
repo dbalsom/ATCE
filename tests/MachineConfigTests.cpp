@@ -74,6 +74,47 @@ void expectFailure(auto action, std::string_view message) {
     }
     throw std::runtime_error("expected failure: " + std::string(message));
 }
+
+void checkFloppySave(Machine& machine) {
+    auto& fdc = *machine.getBus()->fdc();
+    const fs::path path = "replacement.img";
+    std::string bytes(1440 * 1024, '\0');
+
+    writeFile(path, bytes);
+    machine.mountFloppy(1, path);
+
+    fdc.setWriteProtected(1, false);
+    fdc.writeIO(PORT_DOR, 0x2d); // Drive B, motor on, DMA enabled.
+
+    for (uint8_t byte : {0x45, 1, 0, 0, 1, 2, 1, 0x1b, 0xff}) {
+        fdc.writeIO(PORT_DATA, byte);
+    }
+
+    check(!fdc.diskImage(1).dirty, "a write command alone leaves the disk clean");
+
+    fdc.dmaDeviceWrite(0);
+    check(fdc.diskImage(1).dirty && !fdc.diskImage(0).dirty, "even an identical write marks only B dirty");
+
+    fdc.dmaDeviceWrite(0x42);
+    fdc.dmaDeviceEOP();
+    machine.resetMachine();
+    check(std::ifstream(path, std::ios::binary).seekg(1).get() == 0, "guest writes stay in memory until saved");
+
+    fs::rename(path, "moved.img");
+    expectFailure([&] { machine.saveFloppy(1); }, "Cannot find floppy image");
+    check(fdc.diskImage(1).dirty, "a failed save keeps the disk dirty");
+
+    fs::rename("moved.img", path);
+    machine.saveFloppy(1);
+    bytes[1] = 0x42;
+    std::string saved(bytes.size(), '\0');
+    std::ifstream file(path, std::ios::binary);
+    file.read(saved.data(), static_cast<std::streamsize>(saved.size()));
+    check(file && saved == bytes && file.peek() == std::ifstream::traits_type::eof(),
+          "save the full image back to the replacement file");
+
+    check(!fdc.diskImage(1).dirty, "a successful save clears the dirty flag");
+}
 } // namespace
 
 int main() {
@@ -316,6 +357,7 @@ nvram = 'state/at.nvr'
 
         check(machine.cpuState().regs[0] == 0x1234 && bus.fdc()->hasDisk(0) && bus.fdc()->hasDisk(1),
               "reset retains ROMs and both floppies");
+        checkFloppySave(machine);
 
         std::string even, odd;
         for (size_t i = 0; i < bios.size(); i += 2) {

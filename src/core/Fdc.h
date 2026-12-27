@@ -7,7 +7,9 @@
 #include <cassert>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <format>
+#include <utility>
 #include "Log.h"
 #include <unordered_map>
 #include <vector>
@@ -125,6 +127,12 @@ enum class OpKind : uint8_t
 
 typedef uint8_t DriveIndex;
 
+struct FloppyImage {
+    std::filesystem::path source;
+    std::vector<uint8_t> bytes;
+    bool dirty = false;
+};
+
 struct Drive
 {
     bool error_signal = false;
@@ -140,7 +148,7 @@ struct Drive
     bool have_disk = false;
     bool disk_changed = true;
     bool write_protected = false;
-    std::vector<uint8_t> image;
+    FloppyImage image;
 };
 
 class FDC
@@ -160,11 +168,12 @@ public:
     void attachPIC(PIC* p) { pic_ = p; }
 
     // Insert a disk image (raw CHS-linear).
-    bool loadDisk(DriveIndex drv, const std::vector<uint8_t>& bytes, bool writeProtected = false) {
+    bool loadDisk(DriveIndex drv, std::vector<uint8_t> bytes, bool writeProtected = false,
+                  std::filesystem::path source = {}) {
         const auto format = kFormatTable().find(bytes.size());
         if (format == kFormatTable().end() || !acceptsMedia(driveType(drv), format->second)) { return false; }
         auto& d = drives_[drv];
-        d.image = bytes;
+        d.image = {std::move(source), std::move(bytes)};
         if (drv == sel_) {
             abortDataOp();
         }
@@ -178,7 +187,7 @@ public:
         d.ready = true;
 
         xtce::log::info() << std::format("FDC: Loaded disk into drive {} ({} bytes, {}C/{}H/{}S, {}-protected)\n", drv,
-                                 bytes.size(), d.max_cylinders, d.max_heads, d.max_sectors,
+                                 d.image.bytes.size(), d.max_cylinders, d.max_heads, d.max_sectors,
                                  writeProtected ? "write" : "read-write");
         return true;
     }
@@ -191,7 +200,7 @@ public:
             abortDataOp();
         }
         auto& d = drives_[drv];
-        d.image.clear();
+        d.image = {};
         d.have_disk = false;
         d.disk_changed = true;
         d.ready = false;
@@ -202,6 +211,14 @@ public:
 
     [[nodiscard]] bool hasDisk(DriveIndex drv) const {
         return drv < drives_.size() && drives_[drv].have_disk;
+    }
+
+    [[nodiscard]] const FloppyImage& diskImage(DriveIndex drv) const {
+        return drives_.at(drv).image;
+    }
+
+    void markSaved(DriveIndex drv) {
+        drives_.at(drv).image.dirty = false;
     }
 
     [[nodiscard]] bool isWriteProtected(DriveIndex drv) const {
@@ -286,7 +303,7 @@ public:
 
         const size_t addr = off + dma_byte_index_;
         // xtce::log::trace() << "offset: " << addr;
-        const uint8_t v = (addr < d.image.size()) ? d.image[addr] : 0xFF;
+        const uint8_t v = (addr < d.image.bytes.size()) ? d.image.bytes[addr] : 0xFF;
         advanceByte();
         return v;
     }
@@ -301,8 +318,9 @@ public:
         size_t off = chsToOffset(d, op_.C, op_.H, op_.S, bps);
         if (off != SIZE_MAX) {
             size_t addr = off + dma_byte_index_;
-            if (addr < d.image.size()) {
-                d.image[addr] = v;
+            if (addr < d.image.bytes.size()) {
+                d.image.bytes[addr] = v;
+                d.image.dirty = true;
             }
         }
         advanceByte();
@@ -449,7 +467,7 @@ private:
         const size_t lba = track * d.max_sectors + (S - 1);
         const size_t off = lba * static_cast<size_t>(bps);
 
-        if (off + bps > d.image.size()) {
+        if (off + bps > d.image.bytes.size()) {
             return SIZE_MAX;
         }
         return off;
