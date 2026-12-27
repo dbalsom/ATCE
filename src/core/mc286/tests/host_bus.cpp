@@ -89,6 +89,26 @@ int main() {
         assert(host.ticks == ticks + 10 && cpu.instructionCount() == instructions);
     }
 
+    for (uint8_t table : {0x00, 0x08}) {
+        // SGDT and SIDT will preserve the limit and base but always store FFh in byte 5.
+        TestHost tables;
+        tables.load(0x200, {0x34, 0x12, 0x78, 0x56, 0xAB, 0x00});
+        tables.load(0xFFFFF0, {
+            0x0F, 0x01, uint8_t(0x16 | table), 0x00, 0x02, // LGDT/LIDT [0200h]
+            0x0F, 0x01, uint8_t(0x06 | table), 0x10, 0x02, // SGDT/SIDT [0210h]
+            0xF4
+        });
+
+        marty::mc286::GeneratedCpu cpu;
+        cpu.runFor(tables, 500);
+
+        assert(cpu.halted());
+        for (unsigned i = 0; i < 5; ++i) {
+            assert(tables.memory[0x210 + i] == tables.memory[0x200 + i]);
+        }
+        assert(tables.memory[0x215] == 0xFF);
+    }
+
     TestHost host;
 
     host.load(0xFFFFF0, {0x90, 0xF4});

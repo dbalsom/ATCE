@@ -9846,10 +9846,12 @@
             *eu.current.selectedCache == 6 ? eu.current.interruptTable : eu.current.taskState;
             uint16_t value = 0;
             {
-                if ((!cache.baseKnown(0xFF0000) || !cache.access)) {
+                const bool descriptorTable = *eu.current.selectedCache == 4 || *eu.current.selectedCache == 6;
+                if ((!cache.baseKnown(0xFF0000) || (!descriptorTable && !cache.access))) {
                     unsupported("selected cache upper word is unknown");
                 }
-                value = uint16_t((*cache.base >> 16) | (uint16_t(*cache.access) << 8));
+                const uint8_t high = descriptorTable ? 0xFF : *cache.access;
+                value = uint16_t((*cache.base >> 16) | (uint16_t(high) << 8));
             }
             eu.current.regs[0x35] = value;
             eu.current.regKnownMasks[0x35] = 0xFFFF;
