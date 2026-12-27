@@ -893,14 +893,22 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 };
                 keyItem("Ctrl+Alt+Esc", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_ESCAPE});
                 keyItem("Ctrl+Alt+Del", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_DELETE});
-                ImGui::Separator();
-                keyItem("Pause", {SDL_SCANCODE_PAUSE});
-                keyItem("Break", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_PAUSE});
-                keyItem("Print Screen", {SDL_SCANCODE_PRINTSCREEN});
-                keyItem("SysRq (Alt+Print Screen)", {SDL_SCANCODE_LALT, SDL_SCANCODE_PRINTSCREEN});
-                ImGui::Separator();
                 keyItem("Alt+Tab", {SDL_SCANCODE_LALT, SDL_SCANCODE_TAB});
                 keyItem("Ctrl+Esc", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_ESCAPE});
+                ImGui::Separator();
+
+                if (ImGui::BeginMenu("More")) {
+                    keyItem("Pause", {SDL_SCANCODE_PAUSE});
+                    keyItem("Break", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_PAUSE});
+                    keyItem("Print Screen", {SDL_SCANCODE_PRINTSCREEN});
+                    keyItem("SysRq (Alt+Print Screen)", {SDL_SCANCODE_LALT, SDL_SCANCODE_PRINTSCREEN});
+                    ImGui::Separator();
+                    keyItem("Alt+Keypad +", {SDL_SCANCODE_LALT, SDL_SCANCODE_KP_PLUS});
+                    keyItem("Ctrl+Keypad +", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_KP_PLUS});
+                    keyItem("Ctrl+Keypad -", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_KP_MINUS});
+                    keyItem("Ctrl+Insert", {SDL_SCANCODE_LCTRL, SDL_SCANCODE_INSERT});
+                    ImGui::EndMenu();
+                }
                 ImGui::EndMenu();
             }
 
