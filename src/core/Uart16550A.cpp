@@ -265,6 +265,7 @@ void Uart16550A::queueReceive(uint8_t data, uint8_t errors, uint32_t clocks) {
     }
 
     if (wire_.empty()) {
+        // By default, the RX shifter will take a full character time to deliver the first byte.
         rx_end_ = clock_ + clocks;
     }
 

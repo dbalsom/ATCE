@@ -1666,6 +1666,7 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
     const bool repeating = current.repeatControlActive == true;
 
     // A fault will drain through the following word before entering its handler.
+    // Outstanding transfers must complete before that word can execute.
     uint16_t restartIp = 0;
     if (pendingFault) {
         if (!memory.transfersComplete()) { return MicrostepResult::Waiting; }
@@ -1727,7 +1728,7 @@ MicrostepResult ExecutionUnit::executeMicrocode() {
             current.addressSegment == 0x34 && current.addressOffset &&
             (*current.addressOffset & 1) && operandWidth() == 16 &&
             memory.pending()) {
-            // Non-REP OUTSW combines RNI with forwarded I/O write (IO_WR_FWD).
+            // Non-REP OUTSW will issue RNI with the forwarded I/O write (IO_WR_FWD).
             // With an odd 16-bit I/O port, the Harris 80C286 appears to advance
             // IP before the IOPL #GP(0) drains.
             current.regs[13] = instruction.nextIp();

@@ -6,6 +6,12 @@
 
 using namespace marty::mc286;
 
+// Ordinary destinations share the register write path. FLAGS, MSW and indexed
+// writes have their own side effects and must bypass it.
+static_assert(ordinaryDestination(0x0D) && ordinaryDestination(0x3F));
+static_assert(!ordinaryDestination(0x0E) && !ordinaryDestination(0x17));
+static_assert(!ordinaryDestination(0x3C) && !ordinaryDestination(0x40));
+
 int main() {
     {
         InstructionUnit traced, quiet;
@@ -66,7 +72,8 @@ int main() {
         assert(waiting.stop == Stop::Waiting && waiting.steps == 0);
 
         memory.supplyBusTransfer(serial, 0x4321);
-        cpu.advanceExecution();
+        const auto resumed = cpu.advanceExecution();
+        assert(resumed == MicrostepResult::Advanced);
 
         assert(cpu.state().regs[7] == 0x4321 && cpu.state().regs[6] == initial.regs[6]);
         assert(cpu.state().regs[0x2D] == 6 && cpu.countCondition() == 6);

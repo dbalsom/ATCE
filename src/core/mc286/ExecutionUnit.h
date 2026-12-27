@@ -2,6 +2,7 @@
 // Copyright (C) 2026-2027 Daniel Balsom
 #pragma once
 
+#include "generated/cpp_features.h"
 #include "Control.h"
 #include "Biu.h"
 #include "Decode.h"
@@ -33,6 +34,7 @@ inline constexpr uint16_t DescAddrSetup   = 1u << 10; // MD == 0x37 && BC == 0x0
 } // namespace TimingFlag
 
 extern const uint16_t wordTimingFlagsTable[1536];
+MC286_NODISCARD("Use the timing flags to schedule this microinstruction")
 inline uint16_t wordTimingFlags(uint16_t address) {
     return address < 1536u ? wordTimingFlagsTable[address] : 0u;
 }
@@ -58,9 +60,9 @@ struct Model {
     bool collectCoverage = true; // Count visits per microaddress.
 };
 
-enum class MicrostepResult { Waiting, Advanced, Completed };
+enum class MC286_NODISCARD("Check whether the microstep stalled, advanced or completed") MicrostepResult { Waiting, Advanced, Completed };
 enum class Stop { Completed, Halted, Unsupported, StepLimit, Waiting };
-struct Result {
+struct MC286_NODISCARD("Check the stop reason before resuming execution") Result {
     Stop stop;
     std::string reason;
     unsigned steps;
@@ -159,7 +161,8 @@ private:
     std::optional<unsigned> executionWidthOverride; // Forces 16-bit width during event/fault handlers.
     uint16_t pc = 0;
     std::optional<Branch> pendingBranch;
-    // Switch to the protection handler or target after the next `remaining` microinstructions complete.
+    // Each committed microinstruction will decrement `remaining`. At zero,
+    // the sequencer will jump to `target`. Stalls will leave the count unchanged.
     struct ProtectionRedirect { uint16_t target; unsigned remaining; };
     std::optional<ProtectionRedirect> protectionRedirect;
     std::optional<CoprocessorOperand> preparedCoprocessorOperand;
@@ -250,7 +253,7 @@ private:
     void resetInstructionState();
     MicrostepResult step();
     MicrostepResult executeMicrocode();
-    struct AddressResult {
+    struct MC286_NODISCARD("Check for a protection fault before using the address") AddressResult {
         uint32_t address; // Valid only when fault is empty.
         std::optional<ProtectionFault> fault;
     };
